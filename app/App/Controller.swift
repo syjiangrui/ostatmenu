@@ -44,7 +44,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         button.action = #selector(statusClick(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         button.imagePosition = .imageOnly
-        button.setAccessibilityLabel("OstataMenu")
+        button.setAccessibilityLabel("ostatmenu")
         let controller = NSViewController()
         controller.view = surface
         popover.contentViewController = controller

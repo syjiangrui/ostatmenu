@@ -2,7 +2,7 @@ import AppKit
 import MonitorCore
 import XCTest
 
-@testable import OstataMenu
+@testable import ostatmenu
 
 final class StatusTests: XCTestCase {
     func testCompactRate() {
@@ -219,7 +219,7 @@ final class StatusTests: XCTestCase {
             }
         }
         let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
-        if let path = ProcessInfo.processInfo.environment["OSTATA_PREVIEW_DIR"] {
+        if let path = ProcessInfo.processInfo.environment["OSTATMENU_PREVIEW_DIR"] {
             try png.write(to: URL(fileURLWithPath: path).appendingPathComponent("menu-styles.png"))
         }
     }

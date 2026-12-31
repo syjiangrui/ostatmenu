@@ -123,7 +123,7 @@ struct StatusDisplay {
     }
 
     var summary: String {
-        if paused { return "OstataMenu 已暂停" }
+        if paused { return "ostatmenu 已暂停" }
         let base = "上传 \(up)　下载 \(down)　CPU \(cpu)"
         if let coreBars { return "\(base) · \(coreBars.loads.count) 核" }
         return base

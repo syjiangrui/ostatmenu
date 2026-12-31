@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" style="max-width:100%;height:auto" width="1100" height="584" viewBox="0 0 1100 584" role="img" aria-labelledby="title desc">
-  <title id="title">OstataMenu 单进程架构</title>
+  <title id="title">ostatmenu 单进程架构</title>
   <desc id="desc">后台由 Swift 读取系统计数、计算差分并保存历史。主线程只取最新快照。菜单栏常驻，展示弹窗时通过 C 接口驱动 Rust CPUI，AppKit 把图像显示在原生弹窗里。</desc>
   <defs>
     <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -17,7 +17,7 @@
     </style>
   </defs>
   <rect width="1100" height="584" rx="22" fill="#F6F8FC"/>
-  <text class="title" x="36" y="49">OstataMenu　单进程数据流</text>
+  <text class="title" x="36" y="49">ostatmenu　单进程数据流</text>
   <text class="caption" x="1064" y="47" text-anchor="end">一个系统事件循环 · 按需绘制</text>
   <rect x="24" y="76" width="1052" height="198" rx="17" fill="#E6F4F1"/>
   <text class="caption" x="46" y="111" style="fill:#226655">后台工作队列　/　Swift</text>

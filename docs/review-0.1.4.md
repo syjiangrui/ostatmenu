@@ -1,4 +1,4 @@
-# OstataMenu 0.1.4 架构与文档评审
+# ostatmenu 0.1.4 架构与文档评审
 
 2026-12-31 · macOS 个人自用版 · [使用说明](../README.md) · [现有架构](architecture.md) · [验证记录](verification.md)
 

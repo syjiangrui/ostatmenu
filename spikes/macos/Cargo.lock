@@ -1600,7 +1600,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ostata-spike"
+name = "ostatmenu-spike"
 version = "0.0.0"
 dependencies = [
  "cpui",

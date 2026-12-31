@@ -5,7 +5,7 @@ import MonitorCore
 public final class Sampler: @unchecked Sendable {
     public let snapshots: AsyncStream<Snapshot>
     private let sink: AsyncStream<Snapshot>.Continuation
-    private let queue = DispatchQueue(label: "local.ostata.samples", qos: .utility)
+    private let queue = DispatchQueue(label: "local.ostatmenu.samples", qos: .utility)
     private let timer: DispatchSourceTimer
     private var period: Double?
     private var generation = 0

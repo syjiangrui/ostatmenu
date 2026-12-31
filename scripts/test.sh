@@ -8,10 +8,10 @@ cargo clippy --locked --release --manifest-path ui/Cargo.toml --no-deps -- -D wa
 cargo test --locked --release --manifest-path ui/Cargo.toml
 ./scripts/build.sh
 mkdir -p .build/verification
-OSTATA_PREVIEW_DIR="$PWD/.build/verification" swift test -c release
+OSTATMENU_PREVIEW_DIR="$PWD/.build/verification" swift test -c release
 if [[ "${1:-}" == "--smoke" ]]; then
     shift
-    app="$PWD/dist/OstataMenu.app/Contents/MacOS/OstataMenu"
+    app="$PWD/dist/ostatmenu.app/Contents/MacOS/ostatmenu"
     cd .build/verification
     "$app" --verify "$@"
 fi

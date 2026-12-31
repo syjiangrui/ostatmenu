@@ -62,7 +62,7 @@ extension Controller {
         if policy.conserve { add(intervals, "节能时最短为 2 秒").isEnabled = false }
         add(menu, "刷新间隔").submenu = intervals
         menu.addItem(.separator())
-        add(menu, "退出 OstataMenu", #selector(quit), key: "q")
+        add(menu, "退出 ostatmenu", #selector(quit), key: "q")
         return menu
     }
     @objc func togglePause() {

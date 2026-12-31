@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-    <key>CFBundleExecutable</key><string>OstataMenu</string>
-    <key>CFBundleName</key><string>OstataMenu</string>
+    <key>CFBundleExecutable</key><string>ostatmenu</string>
+    <key>CFBundleName</key><string>ostatmenu</string>
+    <key>CFBundleDisplayName</key><string>ostatmenu</string>
+    <!-- Keep the original bundle identity so macOS retains existing preferences. -->
     <key>CFBundleIdentifier</key><string>local.ostata.OstataMenu</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>6</string>
+    <key>CFBundleVersion</key><string>7</string>
     <key>CFBundleShortVersionString</key><string>0.1.5</string>
     <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>

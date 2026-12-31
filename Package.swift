@@ -6,17 +6,17 @@ import PackageDescription
 let rust = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(
     "ui/target/release")
 let package = Package(
-    name: "OstataMenu", platforms: [.macOS(.v13)],
-    products: [.executable(name: "OstataMenu", targets: ["OstataMenu"])],
+    name: "ostatmenu", platforms: [.macOS(.v13)],
+    products: [.executable(name: "ostatmenu", targets: ["ostatmenu"])],
     targets: [
         .target(name: "MonitorCore", path: "MonitorKit/Sources/MonitorCore"),
         .target(name: "MacSensors", dependencies: ["MonitorCore"], path: "MonitorKit/Sources/MacSensors"),
         .systemLibrary(name: "PanelBridge", path: "ui/include"),
         .executableTarget(
-            name: "OstataMenu", dependencies: ["MonitorCore", "MacSensors", "PanelBridge"],
+            name: "ostatmenu", dependencies: ["MonitorCore", "MacSensors", "PanelBridge"],
             path: "app", exclude: ["Info.plist"],
             linkerSettings: [
-                .unsafeFlags(["-L", rust.path]), .linkedLibrary("ostata_ui"), .linkedLibrary("iconv"),
+                .unsafeFlags(["-L", rust.path]), .linkedLibrary("ostatmenu_ui"), .linkedLibrary("iconv"),
                 .linkedFramework("AppKit"), .linkedFramework("ApplicationServices"),
                 .linkedFramework("Carbon"), .linkedFramework("CoreVideo"), .linkedFramework("CoreText"),
                 .linkedFramework("QuartzCore"), .linkedFramework("IOSurface"),
@@ -26,6 +26,6 @@ let package = Package(
             name: "MonitorCoreTests", dependencies: ["MonitorCore", "MacSensors"],
             path: "MonitorKit/Tests/MonitorCoreTests"),
         .testTarget(
-            name: "MenuBarTests", dependencies: ["OstataMenu", "MonitorCore"],
+            name: "MenuBarTests", dependencies: ["ostatmenu", "MonitorCore"],
             path: "Tests/MenuBarTests"),
     ])
