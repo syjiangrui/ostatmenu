@@ -2,22 +2,39 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define OM_ABI 2
-#define OM_WIDTH 344
-#define OM_HEIGHT 396
+#define OM_ABI 3
+#define OM_WIDTH 368
+#define OM_HEIGHT 580
 
 typedef struct OMPanel OMPanel;
-// A negative value means no sample. CPU values are fractions and traffic is in B/s.
+// A negative value means no sample. CPU and memory values are fractions and traffic is in B/s.
 typedef struct {
-    double age, user, system, down, up;
+    double age, user, system, down, up, memory;
+    uint32_t starts_segment;
 } OMPoint;
+
+// Bytes. A zero total marks an absent reading. Pressure uses Dispatch's 1/2/4 levels.
+typedef struct {
+    uint64_t total, app, wired, compressed;
+    int64_t swap_used;
+    uint32_t pressure;
+} OMMemory;
+
+typedef struct {
+    uint64_t bytes;
+    int32_t pid;
+    uint8_t name[128];
+} OMProcess;
 
 typedef struct {
     const OMPoint *points;
     const double *cores;
     const char *interface_name;
-    // ABI 2 keeps the unused interval slot. Pass 1 for older renderers.
-    uint32_t count, core_count, interface_bytes, window_seconds, paused, interval, light;
+    const OMProcess *processes;
+    OMMemory memory;
+    uint32_t process_count, readable;
+    int32_t process_total; // -1 while the detail view is loading.
+    uint32_t count, core_count, interface_bytes, window_seconds, paused, detail, light;
     float hover_x, hover_y;
 } OMInput;
 
@@ -31,5 +48,5 @@ void om_destroy(OMPanel *panel);
 // Main thread only. Inputs are borrowed during the call. Copy returned BGRA pixels before the next call.
 int32_t om_render(OMPanel *panel, const OMInput *input, OMFrame *frame);
 // Hit-test in the same logical coordinates as the CPUI canvas.
-enum { OM_NONE, OM_MINUTE, OM_FIVE, OM_MENU, OM_INTERFACES, OM_PAUSE, OM_INSPECT };
-int32_t om_action(float x, float y);
+enum { OM_NONE, OM_MINUTE, OM_FIVE, OM_MENU, OM_INTERFACES, OM_PAUSE, OM_INSPECT, OM_MEMORY };
+int32_t om_action(float x, float y, uint32_t detail);

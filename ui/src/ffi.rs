@@ -1,8 +1,8 @@
-use crate::{Dashboard, HEIGHT, Point, WIDTH, hit};
+use crate::{Dashboard, HEIGHT, Memory, Point, Process, WIDTH, hit};
 use cpui::{Context, Offscreen, Theme};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-const ABI: u32 = 2;
+const ABI: u32 = 3;
 
 pub struct Panel {
     ctx: Context,
@@ -17,12 +17,17 @@ pub struct Input {
     points: *const Point,
     cores: *const f64,
     name: *const u8,
+    processes: *const Process,
+    memory: Memory,
+    process_count: u32,
+    readable: u32,
+    process_total: i32,
     count: u32,
     core_count: u32,
     name_len: u32,
     seconds: u32,
     paused: u32,
-    _interval: u32, // Reserved for ABI 2.
+    detail: u32,
     light: u32,
     hover_x: f32,
     hover_y: f32,
@@ -92,6 +97,8 @@ pub unsafe extern "C" fn om_render(
     if input.count > 301
         || input.core_count > 256
         || input.name_len > 100
+        || input.process_count > 5
+        || (input.process_count != 0 && input.processes.is_null())
         || (input.count != 0 && input.points.is_null())
         || (input.core_count != 0 && input.cores.is_null())
         || input.name.is_null()
@@ -106,6 +113,7 @@ pub unsafe extern "C" fn om_render(
         unsafe {
             copy_buffer(&mut d.points, input.points, input.count);
             copy_buffer(&mut d.cores, input.cores, input.core_count);
+            copy_buffer(&mut d.processes, input.processes, input.process_count);
         }
         let bytes = unsafe { std::slice::from_raw_parts(input.name, input.name_len as usize) };
         let Ok(name) = std::str::from_utf8(bytes) else {
@@ -113,6 +121,10 @@ pub unsafe extern "C" fn om_render(
         };
         d.network.clear();
         d.network.push_str(name);
+        d.memory = input.memory;
+        d.detail = input.detail != 0;
+        d.readable = input.readable;
+        d.process_total = input.process_total;
         d.seconds = input.seconds;
         d.paused = input.paused != 0;
         d.light = input.light != 0;
@@ -139,8 +151,8 @@ pub unsafe extern "C" fn om_render(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn om_action(x: f32, y: f32) -> i32 {
-    hit(x, y) as i32
+pub extern "C" fn om_action(x: f32, y: f32, detail: u32) -> i32 {
+    hit(x, y, detail != 0) as i32
 }
 
 /// # Safety

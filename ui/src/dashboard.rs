@@ -1,16 +1,29 @@
+mod memory;
+#[cfg(test)]
+mod tests;
+
 use super::{Action, Dashboard, Point, hit};
-use cpui::{Color, Font, FontWeight, Painter, Path, Rect, StrokeStyle};
+use cpui::{
+    Color, ColorStop, FillRule, Font, FontWeight, GradientShape, IconName, LineJoin, Painter, Path,
+    Rect, StrokeStyle,
+};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-const LEFT: f32 = 20.;
-const RIGHT: f32 = 324.;
+const LEFT: f32 = 24.;
+const RIGHT: f32 = 344.;
 const SPAN: f32 = RIGHT - LEFT;
-const NET: (f32, f32) = (102., 170.);
-const CPU: (f32, f32) = (248., 298.);
-const CORES: (f32, f32) = (353., 383.);
+const NET: (f32, f32) = (113., 170.);
+const CPU: (f32, f32) = (435., 482.);
+const CORES: (f32, f32) = (533., 563.);
+const MEMORY: (f32, f32) = (271., 321.);
 
-pub(super) fn inspectable(x: f32, y: f32) -> bool {
-    (LEFT..=RIGHT).contains(&x) && [NET, CPU, CORES].iter().any(|&(t, b)| (t..=b).contains(&y))
+pub(super) fn inspectable(x: f32, y: f32, detail: bool) -> bool {
+    let bands: &[_] = if detail {
+        &[MEMORY]
+    } else {
+        &[NET, CPU, CORES]
+    };
+    (LEFT..=RIGHT).contains(&x) && bands.iter().any(|&(t, b)| (t..=b).contains(&y))
 }
 
 struct Palette {
@@ -24,6 +37,7 @@ struct Palette {
     track: Color,
     blue: Color,
     purple: Color,
+    pink: Color,
     live: Color,
     paused: Color,
     selected: Color,
@@ -33,19 +47,20 @@ impl Palette {
     fn new(light: bool) -> Self {
         let pair = |dark, day| Color::hex(if light { day } else { dark });
         Self {
-            canvas: pair(0x18191e, 0xedeef1),
-            card: pair(0x222329, 0xffffff),
-            edge: pair(0x393a41, 0xd8d9df),
-            rule: pair(0x35363d, 0xe7e8ed),
-            ink: pair(0xf7f8fa, 0x1b1c21),
-            sub: pair(0xc8c9d1, 0x494c57),
-            dim: pair(0xa3a6b3, 0x666a78),
-            track: pair(0x474952, 0xdde0e7),
-            blue: pair(0x53b3ff, 0x0576db),
-            purple: pair(0xaf9aff, 0x7956dd),
-            live: pair(0x5bdaa1, 0x138056),
-            paused: pair(0xffbc64, 0x995705),
-            selected: pair(0x494b55, 0xffffff),
+            canvas: pair(0x16171e, 0xeef0f5),
+            card: pair(0x21232e, 0xffffff),
+            edge: pair(0x373a48, 0xd5dae4),
+            rule: pair(0x343746, 0xe7eaf0),
+            ink: pair(0xf7f8fe, 0x191d2b),
+            sub: pair(0xc9cddd, 0x474f63),
+            dim: pair(0x9da4bc, 0x646d82),
+            track: pair(0x424657, 0xdfe4ee),
+            blue: pair(0x579eff, 0x2373ed),
+            purple: pair(0xb197ff, 0x8451e8),
+            pink: pair(0xfc73ae, 0xda367a),
+            live: pair(0x56d8a1, 0x087d58),
+            paused: pair(0xffbb67, 0xa75d05),
+            selected: pair(0x4a4e60, 0xffffff),
         }
     }
 }
@@ -66,12 +81,16 @@ fn dot(p: &mut Painter<'_>, x: f32, y: f32, r: f32, c: Color) {
     p.rounded(Rect::new(x - r, y - r, r * 2., r * 2.), r, c);
 }
 fn card(p: &mut Painter<'_>, top: f32, bottom: f32, c: &Palette) {
-    p.rounded(Rect::new(8., top, 328., bottom - top), 12., c.edge);
+    p.rounded(Rect::new(10., top, 348., bottom - top), 13., c.edge);
     p.rounded(
-        Rect::new(8.75, top + 0.75, 326.5, bottom - top - 1.5),
-        11.25,
+        Rect::new(10.75, top + 0.75, 346.5, bottom - top - 1.5),
+        12.25,
         c.card,
     );
+}
+fn heading(p: &mut Painter<'_>, top: f32, icon: IconName, title: &str, color: Color, c: &Palette) {
+    p.icon(icon, Rect::new(LEFT - 1., top + 11., 17., 17.), color);
+    p.text(bold(14.), (LEFT + 22., top + 10.), title, c.ink);
 }
 fn grid(p: &mut Painter<'_>, (y, bottom): (f32, f32), c: &Palette) {
     for i in 0..=2 {
@@ -83,13 +102,34 @@ fn grid(p: &mut Painter<'_>, (y, bottom): (f32, f32), c: &Palette) {
         p.line((x, y), (x, bottom), 0.5, c.rule);
     }
 }
-fn arrow(p: &mut Painter<'_>, x: f32, y: f32, sign: f32, c: Color) {
-    p.line((x, y - 5. * sign), (x, y + 5. * sign), 1.7, c);
-    for side in [-1., 1.] {
-        p.line((x, y + 5. * sign), (x + 4. * side, y + sign), 1.7, c);
-    }
-}
 
+// Draw a contiguous trace. Missing intervals are split by the caller.
+fn trace(p: &mut Painter<'_>, points: &[(f32, f32)], baseline: f32, extent: f32, color: Color) {
+    let (Some(&(start, y)), Some(&(end, _))) = (points.first(), points.last()) else {
+        return;
+    };
+    if points.len() == 1 {
+        dot(p, start, y, 1.8, color);
+        return;
+    }
+    let mut path = Path::new();
+    path.move_to(start, y);
+    for &(x, y) in &points[1..] {
+        path.line_to(x, y);
+    }
+    p.stroke_path(&path, StrokeStyle::new(1.45).join(LineJoin::Round), color);
+    path.line_to(end, baseline).line_to(start, baseline).close();
+    p.fill_path_gradient(
+        &path,
+        FillRule::NonZero,
+        GradientShape::Linear(if extent < baseline { 180. } else { 0. }),
+        &[
+            ColorStop::new(color.alpha(0.4), 0.),
+            ColorStop::new(color.alpha(0.045), 1.),
+        ],
+        Rect::new(LEFT, extent.min(baseline), SPAN, (extent - baseline).abs()),
+    );
+}
 fn rate(v: f64) -> (String, &'static str) {
     if !v.is_finite() || v < 0. {
         return ("—".into(), "");
@@ -171,57 +211,102 @@ impl Dashboard {
         let c = Palette::new(self.light);
         p.rect(Rect::new(0., 0., w, h), c.canvas);
         p.opaque();
-        self.header(p, &c);
+        let over = hit(self.hover.0, self.hover.1, self.detail);
+        self.header(p, over, &c);
         let samples = &self.points[self.points.partition_point(|s| s.age > self.seconds as f64)..];
-        let mut storage = [Column::default(); 76];
-        let cols = &mut storage[..if self.seconds == 60 { 60 } else { 76 }];
-        bins(samples, self.seconds, cols);
-        self.traffic(p, samples, cols, &c);
-        self.cpu(p, samples, cols, &c);
+        if self.detail {
+            self.memory_card(p, 48., false, &c);
+            self.memory_history(p, samples, &c);
+            self.process_list(p, &c);
+        } else {
+            let mut storage = [Column::default(); 76];
+            let cols = &mut storage[..if self.seconds == 60 { 60 } else { 76 }];
+            bins(samples, self.seconds, cols);
+            self.traffic(p, samples, cols, &c);
+            self.memory_card(p, 210., over == Action::Memory, &c);
+            self.cpu(p, samples, cols, &c);
+        }
     }
 
-    fn header(&self, p: &mut Painter<'_>, c: &Palette) {
-        let over = hit(self.hover.0, self.hover.1);
-        p.text(bold(14.), (15., 12.5), "oStatMenu", c.ink);
-        if over == Action::Pause {
-            p.rounded(Rect::new(102., 9., 62., 24.), 6., c.rule);
+    fn header(&self, p: &mut Painter<'_>, over: Action, c: &Palette) {
+        if self.detail {
+            let color = if over == Action::Memory {
+                c.ink
+            } else {
+                c.blue
+            };
+            p.icon(IconName::ChevronLeft, Rect::new(11., 14., 20., 20.), color);
+            p.text(bold(13.), (33., 15.5), "返回总览", color);
+        } else {
+            for (i, height) in [8., 16., 11., 20.].into_iter().enumerate() {
+                p.rounded(
+                    Rect::new(16. + i as f32 * 4.5, 24. - height * 0.5, 3., height),
+                    1.5,
+                    if i == 3 { c.live } else { c.blue },
+                );
+            }
+            p.text(bold(14.5), (40., 14.), "oStatMenu", c.ink);
         }
-        let (status, color) = match (self.paused, over == Action::Pause) {
+        let (label, color) = match (self.paused, over == Action::Pause) {
             (true, true) => ("继续", c.live),
             (true, false) => ("已暂停", c.paused),
             (false, true) => ("暂停", c.paused),
             _ => ("实时", c.live),
         };
-        dot(p, 112., 21.5, 3., color);
-        p.text(font(11.5), (121., 14.), status, color);
-        p.rounded(Rect::new(175., 8.5, 118., 25.), 7., c.edge);
+        let width = p.measure(font(11.5), label);
+        p.rounded(
+            Rect::new(129., 13., width + 26., 22.),
+            11.,
+            color.alpha(0.115),
+        );
+        dot(p, 140., 24., 3., color);
+        p.text(font(11.5), (148., 16.5), label, color);
+        p.rounded(Rect::new(198., 10.5, 120., 27.), 8., c.edge);
         for (x, secs, title, key) in [
-            (175., 60, "1 分钟", Action::Minute),
-            (234., 300, "5 分钟", Action::Five),
+            (198., 60, "1 分钟", Action::Minute),
+            (258., 300, "5 分钟", Action::Five),
         ] {
             let active = self.seconds == secs;
             if active || over == key {
                 p.rounded(
-                    Rect::new(x + 2., 10.5, 55., 21.),
-                    5.5,
+                    Rect::new(x + 2., 12.5, 56., 23.),
+                    6.,
                     if active { c.selected } else { c.track },
                 );
             }
             center(
                 p,
                 if active { bold(11.5) } else { font(11.5) },
-                x + 29.5,
-                13.5,
+                x + 30.,
+                16.5,
                 title,
                 if active { c.ink } else { c.sub },
             );
         }
         if over == Action::Menu {
-            p.rounded(Rect::new(303., 9., 30., 24.), 6., c.rule);
+            dot(p, 341., 24., 13., c.edge);
         }
         for i in 0..3 {
-            dot(p, 312. + 6. * i as f32, 21., 1.5, c.ink);
+            dot(p, 335. + i as f32 * 6., 24., 1.55, c.ink);
         }
+    }
+
+    fn axis(&self, p: &mut Painter<'_>, y: f32, caption: &str, c: &Palette) {
+        p.text(
+            font(10.5),
+            (LEFT, y),
+            format_args!("{} 分钟前", self.seconds / 60),
+            c.dim,
+        );
+        center(p, font(10.5), 184., y, caption, c.dim);
+        right(
+            p,
+            font(10.5),
+            RIGHT,
+            y,
+            if self.paused { "暂停时" } else { "现在" },
+            c.dim,
+        );
     }
 
     fn hovered<'a>(&self, cols: &'a [Column], (top, bottom): (f32, f32)) -> Option<Hover<'a>> {
@@ -243,123 +328,115 @@ impl Dashboard {
         })
     }
 
+    fn pending(&self, p: &mut Painter<'_>, (top, bottom): (f32, f32), label: &str, c: &Palette) {
+        let y = (top + bottom) * 0.5;
+        let label = if self.paused {
+            "监控已暂停"
+        } else {
+            label
+        };
+        let x = (LEFT + RIGHT) * 0.5;
+        let span = p.measure(font(11.5), label) * 0.5 + 9.;
+        p.rect(Rect::new(x - span, y - 11., 2. * span, 22.), c.card);
+        center(p, font(11.5), x, y - 8., label, c.dim);
+    }
+
     fn traffic(&self, p: &mut Painter<'_>, samples: &[Point], cols: &[Column], c: &Palette) {
-        card(p, 42., 203., c);
-        p.text(bold(14.), (LEFT, 50.), "网络", c.ink);
+        card(p, 48., 202., c);
+        heading(p, 48., IconName::Globe, "网络", c.blue, c);
         let hover = self.hovered(cols, NET);
         let (up, down) = match &hover {
-            Some(h) => {
-                p.text(font(11.), (59., 52.), &h.range, c.dim);
-                h.column.net.values()
-            }
+            Some(h) => h.column.net.values(),
             None => samples.last().map(|s| (s.up, s.down)),
         }
         .unwrap_or((-1., -1.));
-        if hit(self.hover.0, self.hover.1) == Action::Interfaces {
-            p.rounded(
-                Rect::new(
-                    305. - p.measure(font(11.5), &self.network),
-                    47.,
-                    26. + p.measure(font(11.5), &self.network),
-                    23.,
-                ),
-                6.,
-                c.rule,
-            );
-        }
-        right(p, font(11.5), 309., 51.5, &self.network, c.sub);
-        p.line((315., 57.), (319., 61.), 1.4, c.sub);
-        p.line((319., 61.), (323., 57.), 1.4, c.sub);
-        for (x, sign, label, value, color) in [
-            (LEFT, -1., "上传", up, c.purple),
-            (182., 1., "下载", down, c.blue),
+        let interface_color = if hit(self.hover.0, self.hover.1, false) == Action::Interfaces {
+            c.blue
+        } else {
+            c.sub
+        };
+        right(
+            p,
+            font(11.5),
+            RIGHT - 17.,
+            60.,
+            &self.network,
+            interface_color,
+        );
+        p.icon(
+            IconName::ChevronDown,
+            Rect::new(RIGHT - 14., 60., 15., 15.),
+            interface_color,
+        );
+        for (x, icon, label, value, color) in [
+            (LEFT, IconName::ArrowUp, "上传", up, c.purple),
+            (194., IconName::ArrowDown, "下载", down, c.blue),
         ] {
-            arrow(p, x + 5., 84., sign, color);
-            p.text(bold(11.5), (x + 14., 76.5), label, c.sub);
             let (number, unit) = rate(value);
-            let f = bold(20.);
-            p.text(f, (x + 44., 70.5), &number, c.ink);
+            p.icon(icon, Rect::new(x - 2., 84., 17., 17.), color);
+            p.text(font(11.5), (x + 17., 85.), label, c.sub);
+            p.text(bold(21.), (x + 46., 77.), &number, c.ink);
             p.text(
-                font(11.5),
-                (x + 48. + p.measure(f, &number), 79.),
+                font(11.),
+                (x + 50. + p.measure(bold(21.), &number), 88.),
                 unit,
-                c.sub,
-            );
-        }
-        grid(p, NET, c);
-        let peak = samples.iter().fold(0.0_f64, |m, v| m.max(v.down).max(v.up));
-        let mid = (NET.0 + NET.1) / 2.;
-        let half = mid - NET.0 - 1.;
-        let step = SPAN / cols.len() as f32;
-        for (i, col) in cols.iter().enumerate() {
-            let Some((up, down)) = col.net.values() else {
-                continue;
-            };
-            let x = RIGHT - step * (i + 1) as f32 + 0.5;
-            for (dir, v, col) in [(-1., up, c.purple), (1., down, c.blue)] {
-                if v <= 0. {
-                    continue;
-                }
-                let h = (half * (v / peak.max(1.)) as f32).max(0.75);
-                let y = if dir < 0. { mid - 0.5 - h } else { mid + 0.5 };
-                p.rect(Rect::new(x, y, step - 1., h), col);
-            }
-        }
-        p.line((LEFT, mid), (RIGHT, mid), 1., c.track);
-        if let Some(h) = hover {
-            let x = h.center;
-            p.line((x, NET.0), (x, NET.1), 1., c.ink);
-            dot(p, x, mid, 2.5, c.ink);
-        }
-        if !samples.iter().any(|s| s.down >= 0.) {
-            p.rounded(Rect::new(116., 125., 112., 22.), 4., c.card);
-            center(
-                p,
-                font(11.5),
-                172.,
-                128.,
-                if self.paused {
-                    "监控已暂停"
-                } else {
-                    "等待网络样本"
-                },
                 c.dim,
             );
         }
-        p.text(
-            font(10.5),
-            (LEFT, 178.),
-            format_args!("{} 分钟前", self.seconds / 60),
-            c.dim,
-        );
-        if peak > 0. {
-            let (v, u) = rate(peak);
-            center(p, font(10.5), 172., 178., &format!("峰值  {v} {u}"), c.dim);
+        p.line((184., 82.), (184., 102.), 0.75, c.edge);
+        grid(p, NET, c);
+        let peak = samples.iter().fold(0.0_f64, |m, v| m.max(v.down).max(v.up));
+        let mid = (NET.0 + NET.1) / 2.;
+        let step = SPAN / cols.len() as f32;
+        for (direction, color) in [(-1., c.purple), (1., c.blue)] {
+            let mut points = Vec::with_capacity(cols.len());
+            let base = mid + direction;
+            let edge = mid + direction * ((NET.1 - NET.0) * 0.5 - 1.);
+            for (i, col) in cols.iter().enumerate().rev() {
+                if let Some((up, down)) = col.net.values() {
+                    let value = if direction < 0. { up } else { down };
+                    points.push((
+                        RIGHT - step * (i as f32 + 0.5),
+                        base + (edge - base) * (value / peak.max(1.)) as f32,
+                    ));
+                } else if !points.is_empty() {
+                    trace(p, &points, base, edge, color);
+                    points.clear();
+                }
+            }
+            trace(p, &points, base, edge, color);
         }
-        right(
-            p,
-            font(10.5),
-            RIGHT,
-            178.,
-            if self.paused { "暂停时" } else { "现在" },
-            c.dim,
-        );
+        p.line((LEFT, mid), (RIGHT, mid), 0.5, c.track);
+        let caption = if let Some(h) = hover {
+            p.line((h.center, NET.0), (h.center, NET.1), 1., c.sub);
+            dot(p, h.center, mid, 2.5, c.ink);
+            h.range
+        } else if peak > 0. {
+            let (v, u) = rate(peak);
+            format!("峰值  {v} {u}")
+        } else {
+            String::new()
+        };
+        if !cols.iter().any(|col| col.net.seconds > 0.) {
+            self.pending(p, NET, "等待网络样本", c);
+        }
+        self.axis(p, 178., &caption, c);
     }
 
     fn cpu(&self, p: &mut Painter<'_>, samples: &[Point], cols: &[Column], c: &Palette) {
-        card(p, 211., 388., c);
-        p.text(bold(14.), (LEFT, 221.), "CPU", c.ink);
+        card(p, 394., 570., c);
+        heading(p, 394., IconName::Cpu, "CPU", c.blue, c);
         let hover = self.hovered(cols, CPU);
         let (user, system) = match &hover {
             Some(h) => {
-                p.text(font(11.), (59., 223.), &h.range, c.dim);
+                p.text(font(11.), (86., 407.), &h.range, c.dim);
                 h.column.cpu.values()
             }
             None => samples.last().map(|s| (s.user, s.system)),
         }
         .unwrap_or((-1., -1.));
         let total = (user + system).min(1.);
-        right(p, bold(20.), RIGHT, 216., &pct(total), c.ink);
+        right(p, bold(21.), RIGHT, 398.5, &pct(total), c.ink);
         grid(p, CPU, c);
         let step = SPAN / cols.len() as f32;
         let height = CPU.1 - CPU.0;
@@ -374,38 +451,25 @@ impl Dashboard {
             p.rect(Rect::new(x, CPU.1 - uh - sh, step - 1., sh), c.purple);
         }
         if let Some(h) = hover {
-            let x = h.center;
-            p.line((x, CPU.0), (x, CPU.1), 1., c.ink);
+            p.line((h.center, CPU.0), (h.center, CPU.1), 1., c.ink);
         }
-        if !samples.iter().any(|s| s.user >= 0.) {
-            p.rounded(Rect::new(116., 262., 112., 22.), 4., c.card);
-            center(
-                p,
-                font(11.5),
-                172.,
-                265.,
-                if self.paused {
-                    "监控已暂停"
-                } else {
-                    "等待 CPU 样本"
-                },
-                c.dim,
-            );
+        if !cols.iter().any(|col| col.cpu.seconds > 0.) {
+            self.pending(p, CPU, "等待 CPU 样本", c);
         }
         for (x, label, value, color) in [
-            (20., "用户", user, c.blue),
-            (126., "系统", system, c.purple),
-            (232., "空闲", 1. - total, c.dim),
+            (LEFT, "用户", user, c.blue),
+            (139., "系统", system, c.purple),
+            (254., "空闲", 1. - total, c.dim),
         ] {
-            dot(p, x + 3.5, 313., 3.25, color);
-            p.text(font(11.5), (x + 12., 305.5), label, c.sub);
-            p.text(bold(11.5), (x + 40., 305.5), pct(value), c.ink);
+            dot(p, x + 3.5, 498., 3.25, color);
+            p.text(font(11.5), (x + 12., 490.5), label, c.sub);
+            p.text(bold(11.5), (x + 42., 490.5), pct(value), c.ink);
         }
-        p.line((LEFT, 328.), (RIGHT, 328.), 0.75, c.edge);
-        p.text(bold(12.), (LEFT, 335.), "逻辑核心", c.sub);
+        p.line((LEFT, 513.), (RIGHT, 513.), 0.75, c.edge);
+        p.text(font(11.5), (LEFT, 520.), "逻辑核心", c.sub);
         let n = self.cores.len();
         if n == 0 {
-            right(p, font(11.5), RIGHT, 335., "—", c.dim);
+            right(p, font(11.5), RIGHT, 520., "—", c.dim);
             return;
         }
         let step = SPAN / n as f32;
@@ -421,7 +485,7 @@ impl Dashboard {
             p,
             font(11.5),
             RIGHT,
-            335.,
+            520.,
             &caption,
             if hot { c.ink } else { c.dim },
         );
@@ -435,176 +499,26 @@ impl Dashboard {
                 c.blue
             };
             if step >= 16. {
-                let r = (step * 0.365).min(11.);
-                p.circle((x, 367.), r, 2.75, c.track);
+                let r = (step * 0.36).min(10.);
+                p.circle((x, 550.), r, 2.8, c.track);
                 if v > 0. {
                     let mut arc = Path::new();
                     arc.arc(
-                        (x, 367.),
+                        (x, 550.),
                         r,
                         -FRAC_PI_2,
                         -FRAC_PI_2 + TAU * v.min(1.) as f32,
                     );
-                    p.stroke_path(&arc, StrokeStyle::new(2.75), color);
+                    p.stroke_path(&arc, StrokeStyle::new(2.8), color);
                 }
             } else {
                 let w = (step - 1.).max(0.5);
-                p.rect(Rect::new(x - w / 2., 357., w, 20.), c.track);
+                p.rect(Rect::new(x - w / 2., 540., w, 20.), c.track);
                 if v > 0. {
                     let h = 20. * v as f32;
-                    p.rect(Rect::new(x - w / 2., 377. - h, w, h), color);
+                    p.rect(Rect::new(x - w / 2., 560. - h, w, h), color);
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample(age: f64, load: f64) -> Point {
-        Point {
-            age,
-            user: load,
-            system: 0.,
-            up: 0.,
-            down: load * 1000.,
-        }
-    }
-
-    #[test]
-    fn hover_reads_the_whole_interval_for_cpu_and_traffic() {
-        let samples = [sample(6., -1.), sample(3., 0.1), sample(0., 0.9)];
-        let mut cols = [Column::default(); 60];
-        bins(&samples, 60, &mut cols);
-        let x = RIGHT - SPAN * 2.5 / 60.;
-        let mut d = Dashboard {
-            seconds: 60,
-            hover: (x, CPU.0),
-            ..Default::default()
-        };
-        let h = d.hovered(&cols, CPU).unwrap();
-        assert_eq!(h.range, "2–3 秒前");
-        assert_eq!(h.center, x);
-        assert_eq!(h.column.cpu.values(), Some((0.9, 0.)));
-        assert!(d.hovered(&cols, NET).is_none());
-        d.hover.1 = NET.1;
-        let h = d.hovered(&cols, NET).unwrap();
-        assert_eq!(h.column.net.values(), Some((0., 900.)));
-    }
-
-    #[test]
-    fn five_minute_hover_shows_the_weighted_column_at_the_edges() {
-        let samples = [
-            sample(6., -1.),
-            sample(5., 0.1),
-            sample(4., 0.1),
-            sample(3., 0.1),
-            sample(2., 0.1),
-            sample(1., 0.1),
-            sample(0., 1.),
-        ];
-        let mut cols = [Column::default(); 76];
-        bins(&samples, 300, &mut cols);
-        let mut d = Dashboard {
-            seconds: 300,
-            hover: (RIGHT, CPU.1),
-            ..Default::default()
-        };
-        for x in [RIGHT, RIGHT - 2.] {
-            d.hover.0 = x;
-            let h = d.hovered(&cols, CPU).unwrap();
-            assert_eq!(h.center, RIGHT - 2.);
-            assert_eq!(h.range, "0.0–3.9 秒前");
-            assert_eq!(pct(h.column.cpu.values().unwrap().0), "32.8%");
-        }
-        d.hover.0 = LEFT;
-        let h = d.hovered(&cols, CPU).unwrap();
-        assert_eq!(h.center, LEFT + 2.);
-        assert_eq!(h.range, "296.1–300.0 秒前");
-        assert_eq!(h.column.cpu.values(), None);
-        d.hover.0 = LEFT - 0.1;
-        assert!(d.hovered(&cols, CPU).is_none());
-    }
-
-    #[test]
-    fn hover_does_not_bridge_a_pause_between_different_sampling_periods() {
-        let samples = [
-            sample(7., -1.),
-            sample(4., 0.1),
-            sample(1., -1.),
-            sample(0., 0.9),
-        ];
-        let mut cols = [Column::default(); 60];
-        bins(&samples, 60, &mut cols);
-        let mut d = Dashboard {
-            seconds: 60,
-            ..Default::default()
-        };
-        for (age, expected) in [(0.5, Some(0.9)), (1.5, None), (3.5, None), (4.5, Some(0.1))] {
-            d.hover = (RIGHT - SPAN * age / 60., CPU.0);
-            let h = d.hovered(&cols, CPU).unwrap();
-            assert_eq!(h.column.cpu.values().map(|v| v.0), expected);
-            assert_eq!(
-                h.column.net.values().map(|v| v.1),
-                expected.map(|v| v * 1000.)
-            );
-        }
-    }
-
-    #[test]
-    fn rate_units_round_cleanly() {
-        assert_eq!(rate(-1.), ("—".to_owned(), ""));
-        assert_eq!(rate(0.), ("0".to_owned(), "B/s"));
-        assert_eq!(rate(999_950.), ("1.0".to_owned(), "MB/s"));
-        assert_eq!(rate(4_500_000_000.), ("4.5".to_owned(), "GB/s"));
-    }
-    #[test]
-    fn controls_and_graphs_do_not_overlap() {
-        assert!(hit(263., 21.) == Action::Five);
-        assert!(hit(204., 21.) == Action::Minute);
-        assert!(hit(129., 21.) == Action::Pause);
-        assert!(hit(318., 21.) == Action::Menu);
-        assert!(hit(243., 58.) == Action::Interfaces);
-        for y in [124., 277., 367.] {
-            assert!(hit(259., y) == Action::Inspect);
-        }
-        for y in [80., 186., 235., 311., 343.] {
-            assert!(hit(259., y) == Action::None);
-        }
-    }
-    #[test]
-    fn columns_weight_elapsed_time_and_keep_missing_network_separate() {
-        let samples = [
-            Point {
-                age: 3.,
-                up: -1.,
-                down: -1.,
-                user: -1.,
-                system: -1.,
-            },
-            Point {
-                age: 1.,
-                up: -1.,
-                down: -1.,
-                user: 0.5,
-                system: 0.25,
-            },
-            Point {
-                age: 0.,
-                up: 300.,
-                down: 120.,
-                user: 0.2,
-                system: 0.4,
-            },
-        ];
-        let mut cols = [Column::default(); 2];
-        bins(&samples, 4, &mut cols);
-        assert_eq!(cols[0].net.values(), Some((300., 120.)));
-        assert_eq!(cols[1].net.values(), None);
-        assert_eq!(cols[0].cpu.values(), Some((0.35, 0.325)));
-        assert_eq!(cols[1].cpu.values(), Some((0.5, 0.25)));
-        assert_eq!(cols[1].cpu.seconds, 1.);
     }
 }

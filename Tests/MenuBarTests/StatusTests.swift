@@ -16,9 +16,15 @@ final class StatusTests: XCTestCase {
         XCTAssertEqual(StatusDisplay.rate(999_999_999), "1.0 GB/s")
     }
 
+    private func memory(_ gb: UInt32 = 13) -> MemoryUsage? {
+        MemoryUsage(
+            total: 32 << 30, pageSize: 16384, anonymous: gb << 16, purgeable: 0,
+            wired: 0, compressed: 0, swap: nil, pressure: .normal)
+    }
+
     private func fixture(
         up: UInt64 = 13_000, down: UInt64 = 1_600_000,
-        cores: [UInt32?] = [82, 62, 47, 51, 13, 8, 29, 93, 28, 17, 5, 9]
+        memory: MemoryUsage? = nil, cores: [UInt32?] = [82, 62, 47, 51, 13, 8, 29, 93, 28, 17, 5, 9]
     ) -> Snapshot {
         let levels: [UInt32] = [0, 14, 47, 31, 20, 28, 68, 89, 42, 18, 9, 24]
         var busy: UInt32 = 0
@@ -36,7 +42,7 @@ final class StatusTests: XCTestCase {
                 }
             }
             let net = Traffic(index: 1, received: UInt64(i) * down, sent: UInt64(i) * up)
-            monitor.record(time: Double(i), cpu: cpu, network: ["en0": net], interval: 1)
+            monitor.record(time: Double(i), cpu: cpu, network: ["en0": net], memory: memory, interval: 1)
         }
         return Snapshot(history: monitor.history)
     }
@@ -57,11 +63,47 @@ final class StatusTests: XCTestCase {
                 XCTAssertFalse(original.drawsSameImage(as: display(mode, visible)))
                 XCTAssertFalse(original.drawsSameImage(as: display(mode, sample, paused: true)))
             }
-            let both = display(.both, sample)
-            XCTAssertFalse(both.drawsSameImage(as: display(.both, busy)))
-            XCTAssertFalse(both.drawsSameImage(as: display(.both, fast)))
+            let both = display([.network, .cpu], sample)
+            XCTAssertFalse(both.drawsSameImage(as: display([.network, .cpu], busy)))
+            XCTAssertFalse(both.drawsSameImage(as: display([.network, .cpu], fast)))
             XCTAssertTrue(
-                display(.both, sample, paused: true).drawsSameImage(as: display(.both, busy, paused: true)))
+                display([.network, .cpu], sample, paused: true).drawsSameImage(
+                    as: display([.network, .cpu], busy, paused: true)))
+        }
+    }
+
+    @MainActor func testMemoryModesAndLegacyPreferences() async throws {
+        XCTAssertEqual(DisplayMode.restored(0), .all)
+        XCTAssertEqual(DisplayMode.restored(1), .network)
+        XCTAssertEqual(DisplayMode.restored(2), .cpu)
+        XCTAssertEqual(DisplayMode.restored(5), [.memory, .network])
+        for style in MemoryStyle.allCases {
+            func display(_ memory: MemoryUsage?, _ mode: DisplayMode = .memory) -> StatusDisplay {
+                StatusDisplay(
+                    mode: mode, style: .percent, snapshot: fixture(memory: memory),
+                    paused: false, memoryStyle: style)
+            }
+            let half = display(memory(16))
+            XCTAssertEqual(half.memoryLevel, 50)
+            XCTAssertEqual(half.itemLength, style == .ring ? 28 : 34)
+            XCTAssertFalse(half.drawsSameImage(as: display(memory(0))))
+            XCTAssertTrue(display(memory(), .cpu).drawsSameImage(as: display(nil, .cpu)))
+            for (reading, level) in [(memory(0), 0), (nil, -1), (memory(32), 100)] {
+                let value = display(reading)
+                XCTAssertEqual(value.memoryLevel, level)
+                XCTAssertEqual(value.itemLength, half.itemLength)
+                let rep = try XCTUnwrap(value.image().representations.first as? NSBitmapImageRep)
+                if style == .ring {
+                    XCTAssertEqual(rep.colorAt(x: 20, y: 22)?.alphaComponent, level == -1 ? 1 : 0)
+                    XCTAssertEqual(
+                        try XCTUnwrap(rep.colorAt(x: 20, y: 38)?.alphaComponent),
+                        level == 100 ? 1 : 0.25, accuracy: 0.01)
+                } else {
+                    for (x, y) in [(0, 22), (51, 22), (26, 2), (26, 41)] {
+                        XCTAssertEqual(rep.colorAt(x: x, y: y)?.alphaComponent, 0)
+                    }
+                }
+            }
         }
     }
 
@@ -143,7 +185,8 @@ final class StatusTests: XCTestCase {
 
     func testCoreChangesInvalidateTemplateAndMissingSamplesKeepSlots() throws {
         func display(_ cores: [UInt32?]) -> StatusDisplay {
-            StatusDisplay(mode: .both, style: .cores, snapshot: fixture(cores: cores), paused: false)
+            StatusDisplay(
+                mode: [.network, .cpu], style: .cores, snapshot: fixture(cores: cores), paused: false)
         }
         let a = display([0, 100, 25, 75])
         let b = display([100, 0, 75, 25])
@@ -151,7 +194,7 @@ final class StatusTests: XCTestCase {
         XCTAssertFalse(a.drawsSameImage(as: b))
         let current = display(Array(repeating: 50, count: 24))
         let pending = StatusDisplay(
-            mode: .both, style: .cores, snapshot: Snapshot(), paused: false,
+            mode: [.network, .cpu], style: .cores, snapshot: Snapshot(), paused: false,
             fallbackCoreCount: current.coreBars?.loads.count)
         XCTAssertEqual(pending.itemLength, current.itemLength)
         XCTAssertEqual(pending.coreBars?.loads, Array(repeating: nil, count: 24))
@@ -163,7 +206,7 @@ final class StatusTests: XCTestCase {
             Snapshot(), fixture(), fixture(up: 0, down: 0, cores: Array(repeating: 0, count: 12)),
             fixture(up: 999_000_000, down: 999_000_000, cores: Array(repeating: 100, count: 12)),
         ]
-        for mode in DisplayMode.allCases {
+        for mode in (1...7).map(DisplayMode.init(rawValue:)) {
             for style in CPUStyle.allCases {
                 var widths = Set<CGFloat>()
                 for data in cases {
@@ -187,30 +230,35 @@ final class StatusTests: XCTestCase {
                     }
                 }
                 XCTAssertEqual(widths.count, 1)
-                if mode == .both && (style == .percent || style == .meter) { XCTAssertEqual(widths, [93]) }
+                if mode == [.network, .cpu] && (style == .percent || style == .meter) {
+                    XCTAssertEqual(widths, [93])
+                }
             }
         }
     }
 
     // Paint exactly the template masks used by AppKit onto two representative menu backgrounds.
     @MainActor func testMenuBarPreview() async throws {
-        let sample = fixture()
+        let sample = fixture(memory: memory())
         let rep = try XCTUnwrap(
             NSBitmapImageRep(
-                bitmapDataPlanes: nil, pixelsWide: 940, pixelsHigh: 152,
+                bitmapDataPlanes: nil, pixelsWide: 1176, pixelsHigh: 152,
                 bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                 colorSpaceName: .deviceRGB,
                 bytesPerRow: 0, bitsPerPixel: 0))
         let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: rep))
         let g = context.cgContext
         g.scaleBy(x: 2, y: 2)
-        for (style, left, cellWidth) in [
-            (CPUStyle.percent, CGFloat(0), CGFloat(107)), (.meter, 111, 107), (.history, 222, 122),
-            (.cores, 348, 122),
+        for (style, mem, left, cellWidth) in [
+            (CPUStyle.percent, MemoryStyle.percent, CGFloat(0), CGFloat(138)),
+            (.meter, .meter, 142, 138), (.history, .ring, 284, 147), (.cores, .percent, 435, 153),
         ] {
-            let display = StatusDisplay(mode: .both, style: style, snapshot: sample, paused: false)
+            let display = StatusDisplay(
+                mode: .all, style: style, snapshot: sample, paused: false, memoryStyle: mem)
+            XCTAssertEqual(display.width, cellWidth - 22)
             XCTAssertEqual(
-                display.summary, "上传 13 KB/s　下载 1.6 MB/s　CPU 37%" + (style == .cores ? " · 12 核" : ""))
+                display.summary,
+                "上传 13 KB/s　下载 1.6 MB/s　CPU 37%" + (style == .cores ? " · 12 核" : "") + "　内存 41%")
             let raster = try XCTUnwrap(display.image().representations.first as? NSBitmapImageRep)
             let mask = try XCTUnwrap(raster.cgImage)
             for dark in [false, true] {

@@ -1,4 +1,5 @@
 import AppKit
+import MacSensors
 import MonitorCore
 import PanelBridge
 
@@ -11,6 +12,11 @@ final class Surface: NSView {
     private var screenScale = 0
     private var points = [OMPoint]()
     private var cores = [Double]()
+    private var memory = OMMemory()
+    private var processes = [OMProcess]()
+    private(set) var processTotal: Int32 = -1
+    private var readable: UInt32 = 0
+    private(set) var showingMemory = false
     private var scope = ""
     private var duration = 60
     private var paused = false
@@ -53,7 +59,7 @@ final class Surface: NSView {
     func hide() {
         guard active else { return }
         active = false
-        pointer = NSPoint(x: -1, y: -1)
+        setMemoryDetail(false)
         pressed = 0
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.active else { return }
@@ -94,6 +100,30 @@ final class Surface: NSView {
         drawFrame()
     }
 
+    func setMemoryDetail(_ visible: Bool) {
+        showingMemory = visible
+        pointer = NSPoint(x: -1, y: -1)
+        processes.removeAll()
+        processTotal = -1
+        readable = 0
+        if active { drawFrame() }
+    }
+
+    func setProcesses(_ result: MemoryProcesses) {
+        readable = UInt32(result.readable)
+        processTotal = Int32(result.total)
+        processes = result.rows.map { process in
+            var row = OMProcess()
+            row.bytes = process.bytes
+            row.pid = process.pid
+            withUnsafeMutableBytes(of: &row.name) { bytes in
+                bytes.copyBytes(from: process.name.utf8.prefix(bytes.count - 1))
+            }
+            return row
+        }
+        drawFrame()
+    }
+
     func present(_ data: Snapshot, seconds: Int, scope: String, paused: Bool, summary: String) {
         guard active else { return }
         self.scope = scope
@@ -104,7 +134,15 @@ final class Surface: NSView {
         points = data.history.map { s in
             OMPoint(
                 age: max(0, time - s.time), user: s.cpu?.user ?? -1, system: s.cpu?.system ?? -1,
-                down: s.network?.down ?? -1, up: s.network?.up ?? -1)
+                down: s.network?.down ?? -1, up: s.network?.up ?? -1,
+                memory: s.memory?.fraction ?? -1, starts_segment: s.startsSegment ? 1 : 0)
+        }
+        if let m = data.last?.memory {
+            memory = OMMemory(
+                total: m.total, app: m.app, wired: m.wired, compressed: m.compressed,
+                swap_used: m.swap.map(Int64.init) ?? -1, pressure: m.pressure.rawValue)
+        } else {
+            memory = OMMemory()
         }
         cores = data.last?.cpu?.cores.map { $0 ?? -1 } ?? []
         drawFrame()
@@ -119,15 +157,20 @@ final class Surface: NSView {
         var frame = OMFrame()
         let status = points.withUnsafeBufferPointer { history in
             cores.withUnsafeBufferPointer { values in
-                scope.withCString { name in
-                    var input = OMInput(
-                        points: history.baseAddress, cores: values.baseAddress, interface_name: name,
-                        count: UInt32(history.count), core_count: UInt32(values.count),
-                        interface_bytes: UInt32(scope.utf8.count),
-                        window_seconds: UInt32(duration), paused: paused ? 1 : 0, interval: 1,
-                        light: effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua ? 1 : 0,
-                        hover_x: Float(pointer.x), hover_y: Float(pointer.y))
-                    return om_render(panel, &input, &frame)
+                processes.withUnsafeBufferPointer { rows in
+                    scope.withCString { name in
+                        var input = OMInput(
+                            points: history.baseAddress, cores: values.baseAddress, interface_name: name,
+                            processes: rows.baseAddress, memory: memory, process_count: UInt32(rows.count),
+                            readable: readable, process_total: processTotal,
+                            count: UInt32(history.count), core_count: UInt32(values.count),
+                            interface_bytes: UInt32(scope.utf8.count),
+                            window_seconds: UInt32(duration), paused: paused ? 1 : 0,
+                            detail: showingMemory ? 1 : 0,
+                            light: effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua ? 1 : 0,
+                            hover_x: Float(pointer.x), hover_y: Float(pointer.y))
+                        return om_render(panel, &input, &frame)
+                    }
                 }
             }
         }
@@ -171,10 +214,13 @@ final class Surface: NSView {
         tracking = area
     }
     private func point(_ e: NSEvent) -> NSPoint { convert(e.locationInWindow, from: nil) }
+    private func hit(_ point: NSPoint) -> Int32 {
+        om_action(Float(point.x), Float(point.y), showingMemory ? 1 : 0)
+    }
     override func mouseMoved(with event: NSEvent) {
         let p = point(event)
-        let current = om_action(Float(p.x), Float(p.y))
-        let previous = om_action(Float(pointer.x), Float(pointer.y))
+        let current = hit(p)
+        let previous = hit(pointer)
         let inspect = current == OM_INSPECT
         (inspect || current == OM_NONE ? NSCursor.arrow : NSCursor.pointingHand).set()
         let update = current != previous || inspect
@@ -188,11 +234,11 @@ final class Surface: NSView {
     }
     override func mouseDown(with event: NSEvent) {
         let p = point(event)
-        pressed = om_action(Float(p.x), Float(p.y))
+        pressed = hit(p)
     }
     override func mouseUp(with event: NSEvent) {
         let p = point(event)
-        let a = om_action(Float(p.x), Float(p.y))
+        let a = hit(p)
         if a != OM_INSPECT && a != OM_NONE && pressed == a { action?(a) }
         pressed = 0
     }
@@ -201,10 +247,11 @@ final class Surface: NSView {
         switch event.charactersIgnoringModifiers {
         case "1": action?(Int32(OM_MINUTE))
         case "5": action?(Int32(OM_FIVE))
+        case "m": if !event.isARepeat { action?(Int32(OM_MEMORY)) }
         case " ": if !event.isARepeat { action?(Int32(OM_PAUSE)) }
-        case "\u{1b}": action?(-1)
+        case "\u{1b}": cancelOperation(nil)
         default: super.keyDown(with: event)
         }
     }
-    override func cancelOperation(_ sender: Any?) { action?(-1) }
+    override func cancelOperation(_ sender: Any?) { action?(showingMemory ? Int32(OM_MEMORY) : -1) }
 }

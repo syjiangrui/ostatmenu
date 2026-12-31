@@ -1,0 +1,154 @@
+use super::*;
+
+fn sample(age: f64, load: f64) -> Point {
+    Point {
+        age,
+        user: load,
+        system: 0.,
+        up: 0.,
+        down: load * 1000.,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn hover_reads_the_whole_interval_for_cpu_and_traffic() {
+    let samples = [sample(6., -1.), sample(3., 0.1), sample(0., 0.9)];
+    let mut cols = [Column::default(); 60];
+    bins(&samples, 60, &mut cols);
+    let x = RIGHT - SPAN * 2.5 / 60.;
+    let mut d = Dashboard {
+        seconds: 60,
+        hover: (x, CPU.0),
+        ..Default::default()
+    };
+    let h = d.hovered(&cols, CPU).unwrap();
+    assert_eq!(h.range, "2–3 秒前");
+    assert_eq!(h.center, x);
+    assert_eq!(h.column.cpu.values(), Some((0.9, 0.)));
+    assert!(d.hovered(&cols, NET).is_none());
+    d.hover.1 = NET.1;
+    let h = d.hovered(&cols, NET).unwrap();
+    assert_eq!(h.column.net.values(), Some((0., 900.)));
+}
+
+#[test]
+fn five_minute_hover_shows_the_weighted_column_at_the_edges() {
+    let samples = [
+        sample(6., -1.),
+        sample(5., 0.1),
+        sample(4., 0.1),
+        sample(3., 0.1),
+        sample(2., 0.1),
+        sample(1., 0.1),
+        sample(0., 1.),
+    ];
+    let mut cols = [Column::default(); 76];
+    bins(&samples, 300, &mut cols);
+    let mut d = Dashboard {
+        seconds: 300,
+        hover: (RIGHT, CPU.1),
+        ..Default::default()
+    };
+    for x in [RIGHT, RIGHT - 2.] {
+        d.hover.0 = x;
+        let h = d.hovered(&cols, CPU).unwrap();
+        assert_eq!(h.center, RIGHT - SPAN / 152.);
+        assert_eq!(h.range, "0.0–3.9 秒前");
+        assert_eq!(pct(h.column.cpu.values().unwrap().0), "32.8%");
+    }
+    d.hover.0 = LEFT;
+    let h = d.hovered(&cols, CPU).unwrap();
+    assert!((h.center - LEFT - SPAN / 152.).abs() < 0.001);
+    assert_eq!(h.range, "296.1–300.0 秒前");
+    assert_eq!(h.column.cpu.values(), None);
+    d.hover.0 = LEFT - 0.1;
+    assert!(d.hovered(&cols, CPU).is_none());
+}
+
+#[test]
+fn hover_does_not_bridge_a_pause_between_different_sampling_periods() {
+    let samples = [
+        sample(7., -1.),
+        sample(4., 0.1),
+        sample(1., -1.),
+        sample(0., 0.9),
+    ];
+    let mut cols = [Column::default(); 60];
+    bins(&samples, 60, &mut cols);
+    let mut d = Dashboard {
+        seconds: 60,
+        ..Default::default()
+    };
+    for (age, expected) in [(0.5, Some(0.9)), (1.5, None), (3.5, None), (4.5, Some(0.1))] {
+        d.hover = (RIGHT - SPAN * age / 60., CPU.0);
+        let h = d.hovered(&cols, CPU).unwrap();
+        assert_eq!(h.column.cpu.values().map(|v| v.0), expected);
+        assert_eq!(
+            h.column.net.values().map(|v| v.1),
+            expected.map(|v| v * 1000.)
+        );
+    }
+}
+
+#[test]
+fn rate_units_round_cleanly() {
+    assert_eq!(rate(-1.), ("—".to_owned(), ""));
+    assert_eq!(rate(0.), ("0".to_owned(), "B/s"));
+    assert_eq!(rate(999_950.), ("1.0".to_owned(), "MB/s"));
+    assert_eq!(rate(4_500_000_000.), ("4.5".to_owned(), "GB/s"));
+}
+#[test]
+fn controls_and_graphs_do_not_overlap() {
+    assert!(hit(285., 23., false) == Action::Five);
+    assert!(hit(233., 23., true) == Action::Minute);
+    assert!(hit(149., 23., false) == Action::Pause);
+    assert!(hit(341., 23., true) == Action::Menu);
+    assert!(hit(258., 65., false) == Action::Interfaces);
+    assert!(hit(258., 65., true) == Action::None);
+    assert!(hit(70., 300., false) == Action::Memory);
+    assert!(hit(70., 300., true) == Action::Inspect);
+    assert!(hit(54., 22., true) == Action::Memory);
+    for y in [121., 451., 550.] {
+        assert!(hit(259., y, false) == Action::Inspect);
+    }
+    for y in [90., 187., 204., 410., 512.] {
+        assert!(hit(259., y, false) == Action::None);
+    }
+}
+#[test]
+fn columns_weight_elapsed_time_and_keep_missing_network_separate() {
+    let samples = [
+        Point {
+            age: 3.,
+            up: -1.,
+            down: -1.,
+            user: -1.,
+            system: -1.,
+            ..Default::default()
+        },
+        Point {
+            age: 1.,
+            up: -1.,
+            down: -1.,
+            user: 0.5,
+            system: 0.25,
+            ..Default::default()
+        },
+        Point {
+            age: 0.,
+            up: 300.,
+            down: 120.,
+            user: 0.2,
+            system: 0.4,
+            ..Default::default()
+        },
+    ];
+    let mut cols = [Column::default(); 2];
+    bins(&samples, 4, &mut cols);
+    assert_eq!(cols[0].net.values(), Some((300., 120.)));
+    assert_eq!(cols[1].net.values(), None);
+    assert_eq!(cols[0].cpu.values(), Some((0.35, 0.325)));
+    assert_eq!(cols[1].cpu.values(), Some((0.5, 0.25)));
+    assert_eq!(cols[1].cpu.seconds, 1.);
+}

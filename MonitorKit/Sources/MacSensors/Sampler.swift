@@ -50,7 +50,9 @@ public final class Sampler: @unchecked Sendable {
         guard let period else { return }
         let cpu = SystemSensors.cpu()
         let network = SystemSensors.network()
-        monitor.record(time: SystemSensors.time, cpu: cpu, network: network, interval: period)
+        monitor.record(
+            time: SystemSensors.time, cpu: cpu, network: network, memory: SystemSensors.memory(),
+            interval: period)
         interfaces = network?.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending } ?? []
         publish()
     }

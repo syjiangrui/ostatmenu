@@ -33,15 +33,27 @@ extension Controller {
         let menu = NSMenu()
         add(menu, policy.paused ? "继续监控" : "暂停监控", #selector(togglePause))
         let modes = NSMenu()
-        for option in DisplayMode.allCases {
-            add(modes, option.label, #selector(selectMode(_:)), checked: mode == option, value: option.rawValue)
+        modes.autoenablesItems = false
+        for (option, name) in [(DisplayMode.network, "网速"), (.memory, "内存"), (.cpu, "CPU")] {
+            let row = add(
+                modes, name, #selector(toggleMetric(_:)), checked: mode.contains(option), value: option.rawValue
+            )
+            row.isEnabled = mode != option
         }
-        if mode != .network {
+        if mode.contains(.memory) {
+            modes.addItem(.separator())
+            for style in MemoryStyle.allCases {
+                add(
+                    modes, style.label, #selector(selectMemoryStyle(_:)), checked: memoryStyle == style,
+                    value: style.rawValue)
+            }
+        }
+        if mode.contains(.cpu) {
             modes.addItem(.separator())
             if #available(macOS 14, *) {
                 modes.addItem(.sectionHeader(title: "CPU 样式"))
             } else {
-                add(modes, "CPU 样式")
+                add(modes, "CPU 样式").isEnabled = false
             }
             for style in CPUStyle.allCases {
                 add(
@@ -69,9 +81,17 @@ extension Controller {
         policy.paused.toggle()
         applyPolicy()
     }
-    @objc private func selectMode(_ sender: NSMenuItem) {
-        guard let value = sender.representedObject as? Int, let m = DisplayMode(rawValue: value) else { return }
-        mode = m
+    @objc private func toggleMetric(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? Int else { return }
+        mode.formSymmetricDifference(DisplayMode(rawValue: value))
+        save()
+        update()
+    }
+    @objc private func selectMemoryStyle(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? Int, let style = MemoryStyle(rawValue: value) else {
+            return
+        }
+        memoryStyle = style
         save()
         update()
     }

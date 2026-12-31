@@ -9,6 +9,42 @@ final class MonitorTests: XCTestCase {
         Traffic(index: index, received: down, sent: up)
     }
 
+    func testMemoryExcludesReclaimablePagesAndSwap() throws {
+        for pageSize: UInt64 in [4096, 16384] {
+            let data = try XCTUnwrap(
+                MemoryUsage(
+                    total: pageSize * 100, pageSize: pageSize, anonymous: 50, purgeable: 12, wired: 15,
+                    compressed: 7, swap: 10 * pageSize, pressure: .warning))
+            XCTAssertEqual(data.app, 38 * pageSize)
+            XCTAssertEqual(data.wired, 15 * pageSize)
+            XCTAssertEqual(data.compressed, 7 * pageSize)
+            XCTAssertEqual(data.used, 60 * pageSize)
+            XCTAssertEqual(data.fraction, 0.6)
+            XCTAssertEqual(data.pressure, .warning)
+        }
+        XCTAssertNil(
+            MemoryUsage(
+                total: 4096, pageSize: 4096, anonymous: 1, purgeable: 0,
+                wired: 1, compressed: 0, swap: nil, pressure: .unknown))
+    }
+
+    func testMemoryIsInstantAndIndependentOfOtherSensors() throws {
+        let reading = try XCTUnwrap(
+            MemoryUsage(
+                total: 8192, pageSize: 4096, anonymous: 1, purgeable: 2, wired: 1,
+                compressed: 0, swap: nil, pressure: .unknown))
+        XCTAssertNil(reading.swap)
+        XCTAssertEqual(reading.app, 0)
+        var monitor = Monitor()
+        for time in [0, 1, 2, 3, 10] {
+            if time == 2 { monitor.select(.named("en1")) }
+            if time == 3 { monitor.reset() }
+            monitor.record(time: Double(time), cpu: nil, network: nil, memory: reading, interval: 1)
+        }
+        XCTAssertEqual(monitor.history.map(\.startsSegment), [true, false, false, true, true])
+        XCTAssertTrue(monitor.history.allSatisfy { $0.memory == reading })
+    }
+
     func testCPUUsesTotalTicksAndIncludesNice() throws {
         let sample = try XCTUnwrap(
             Load.difference(
@@ -94,7 +130,8 @@ final class MonitorTests: XCTestCase {
 
             var policy = SamplingPolicy(seconds: 1)
             sampler.configure(policy, generation: 1)
-            _ = try await next(1)
+            let baseline = try await next(1)
+            XCTAssertNotNil(baseline.last?.memory)
             let live = try await next(1)
             XCTAssertNotNil(live.last?.cpu)
 
@@ -132,6 +169,8 @@ final class MonitorTests: XCTestCase {
             let resumed = try await next(7)
             XCTAssertNil(resumed.last?.cpu)
             XCTAssertNil(resumed.last?.network)
+            XCTAssertNotNil(resumed.last?.memory)
+            XCTAssertEqual(resumed.last?.startsSegment, true)
         }
         await fulfillment(of: [finished], timeout: 12)
         consumer.cancel()
@@ -177,6 +216,15 @@ final class MonitorTests: XCTestCase {
         }
     }
     func testSystemRead() throws {
+        let vm = try XCTUnwrap(SystemSensors.memory())
+        XCTAssertEqual(vm.total, ProcessInfo.processInfo.physicalMemory)
+        XCTAssertTrue((0...1).contains(vm.fraction))
+        let processes = SystemSensors.memoryProcesses()
+        XCTAssertGreaterThan(processes.readable, 0)
+        XCTAssertGreaterThanOrEqual(processes.total, processes.readable)
+        XCTAssertEqual(processes.rows.count, min(5, processes.readable))
+        let footprints = processes.rows.map(\.bytes)
+        XCTAssertEqual(footprints, footprints.sorted(by: >))
         XCTAssertGreaterThan(try XCTUnwrap(SystemSensors.cpu()).count, 0)
         let network = try XCTUnwrap(SystemSensors.network())
         XCTAssertNil(network["lo0"])

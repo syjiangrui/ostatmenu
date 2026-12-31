@@ -81,10 +81,16 @@ public struct Sample: Equatable, Sendable {
     public let time: Double
     public let cpu: Load?
     public let network: Rates?
-    public init(time: Double, cpu: Load?, network: Rates?) {
+    public let memory: MemoryUsage?
+    public let startsSegment: Bool
+    public init(
+        time: Double, cpu: Load?, network: Rates?, memory: MemoryUsage? = nil, startsSegment: Bool = false
+    ) {
         self.time = time
         self.cpu = cpu
         self.network = network
+        self.memory = memory
+        self.startsSegment = startsSegment
     }
 }
 
@@ -112,17 +118,20 @@ public struct Monitor: Sendable {
     public mutating func reset() {
         counters = nil
         ticks = nil
+        previousInterval = 0
     }
 
     public mutating func select(_ selection: InterfaceScope) {
         guard selection != scope else { return }
         scope = selection
         counters = nil
-        history = history.map { Sample(time: $0.time, cpu: $0.cpu, network: nil) }
+        history = history.map {
+            Sample(time: $0.time, cpu: $0.cpu, network: nil, memory: $0.memory, startsSegment: $0.startsSegment)
+        }
     }
 
     public mutating func record(
-        time: Double, cpu: [Ticks]?, network: [String: Traffic]?, interval: Double
+        time: Double, cpu: [Ticks]?, network: [String: Traffic]?, memory: MemoryUsage? = nil, interval: Double
     ) {
         let elapsed = time - (history.last?.time ?? time)
         // A shorter schedule may take effect near the end of a valid longer period.
@@ -134,7 +143,10 @@ public struct Monitor: Sendable {
         let rates = network.flatMap { now in
             counters.flatMap { scope.difference(now, from: $0, seconds: elapsed) }
         }
-        history.append(Sample(time: time, cpu: load, network: rates))
+        history.append(
+            Sample(
+                time: time, cpu: load, network: rates, memory: memory,
+                startsSegment: previousInterval == 0))
         while history.count > 301 || (history.first?.time ?? time) < time - 300 { history.removeFirst() }
         previousInterval = interval
         ticks = cpu

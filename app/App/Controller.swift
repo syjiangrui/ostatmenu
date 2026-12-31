@@ -14,9 +14,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var wifi = Set<String>()
     var generation = 0
     var seconds = 60
-    var mode = DisplayMode.both
+    var mode = DisplayMode.all
+    var memoryStyle = MemoryStyle.percent
     var cpuStyle = CPUStyle.percent
     var policy = SamplingPolicy()
+    private var processTask: Task<Void, Never>?
     private var streamTask: Task<Void, Never>?
     private let preferences = UserDefaults.standard
     private var launched = false
@@ -25,7 +27,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !isChecking {
-            mode = DisplayMode(rawValue: preferences.integer(forKey: "mode")) ?? .both
+            mode = DisplayMode.restored(preferences.integer(forKey: "mode"))
+            memoryStyle = MemoryStyle(rawValue: preferences.integer(forKey: "memoryStyle")) ?? .percent
             cpuStyle = CPUStyle(rawValue: preferences.integer(forKey: "cpuStyle")) ?? .percent
             let period = preferences.integer(forKey: "interval")
             if [1, 2, 5].contains(period) { policy.seconds = period }
@@ -89,6 +92,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        processTask?.cancel()
         streamTask?.cancel()
         NotificationCenter.default.removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
@@ -98,11 +102,30 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applyPolicy() {
         generation += 1
         sampler.configure(policy, generation: generation)
+        updateProcessMonitoring()
+    }
+
+    private func updateProcessMonitoring() {
+        guard surface.showingMemory, policy.interval != nil else {
+            processTask?.cancel()
+            processTask = nil
+            return
+        }
+        guard processTask == nil else { return }
+        processTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let list = await Task.detached(priority: .utility) { SystemSensors.memoryProcesses() }.value
+                guard !Task.isCancelled else { return }
+                self?.surface.setProcesses(list)
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
     }
 
     func save() {
         guard !isChecking else { return }
         preferences.set(mode.rawValue, forKey: "mode")
+        preferences.set(memoryStyle.rawValue, forKey: "memoryStyle")
         preferences.set(cpuStyle.rawValue, forKey: "cpuStyle")
         preferences.set(policy.seconds, forKey: "interval")
         preferences.set(seconds, forKey: "window")
@@ -145,7 +168,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func update() {
         let display = StatusDisplay(
             mode: mode, style: cpuStyle, snapshot: latest, paused: policy.paused,
-            fallbackCoreCount: lastDisplay?.coreBars?.loads.count)
+            memoryStyle: memoryStyle, fallbackCoreCount: lastDisplay?.coreBars?.loads.count)
         if let button = item?.button {
             if lastDisplay?.itemLength != display.itemLength { item?.length = display.itemLength }
             if lastDisplay?.drawsSameImage(as: display) != true { button.image = display.image() }
@@ -221,9 +244,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             seconds = Int(value) == OM_MINUTE ? 60 : 300
             save()
             update()
+        case OM_MEMORY:
+            surface.setMemoryDetail(!surface.showingMemory)
+            updateProcessMonitoring()
         case OM_PAUSE: togglePause()
-        case OM_MENU: menu().popUp(positioning: nil, at: NSPoint(x: 191, y: 38), in: surface)
-        case OM_INTERFACES: interfaces().popUp(positioning: nil, at: NSPoint(x: 154, y: 67), in: surface)
+        case OM_MENU: menu().popUp(positioning: nil, at: NSPoint(x: 211, y: 42), in: surface)
+        case OM_INTERFACES: interfaces().popUp(positioning: nil, at: NSPoint(x: 171, y: 79), in: surface)
         case -1: popover.close()
         default: break
         }

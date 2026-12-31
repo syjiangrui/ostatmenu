@@ -26,6 +26,6 @@ let package = Package(
             name: "MonitorCoreTests", dependencies: ["MonitorCore", "MacSensors"],
             path: "MonitorKit/Tests/MonitorCoreTests"),
         .testTarget(
-            name: "MenuBarTests", dependencies: ["oStatMenu", "MonitorCore"],
+            name: "MenuBarTests", dependencies: ["oStatMenu", "MonitorCore", "MacSensors"],
             path: "Tests/MenuBarTests"),
     ])

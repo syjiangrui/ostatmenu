@@ -51,6 +51,10 @@ extension Controller {
             surface.frameCount == 0,
             "initial measurement interrupted by popover activity (frames=\(surface.frameCount))")
         check(latest.last?.cpu != nil, "CPU baseline")
+        check(latest.last?.memory?.total == ProcessInfo.processInfo.physicalMemory, "physical memory")
+        check(
+            lastDisplay?.memoryLevel == latest.last?.memory.map { Int(($0.fraction * 100).rounded()) },
+            "memory percentage")
         check(
             latest.last?.network != nil || latest.interfaces.filter(InterfaceScope.automatic.includes).isEmpty,
             "network baseline")
@@ -62,7 +66,7 @@ extension Controller {
         let imageWidth = button.image?.size.width ?? 0
         let nativeWidth = button.bounds.width
         emit("menu bar: length=\(item?.length ?? 0) button=\(nativeWidth) image=\(imageWidth)")
-        check(imageWidth == 85 && nativeWidth >= imageWidth && item?.length == 93, "native status width")
+        check(imageWidth == 116 && nativeWidth >= imageWidth && item?.length == 124, "native status width")
         if let data = button.image?.tiffRepresentation, let rep = NSBitmapImageRep(data: data) {
             write(rep.cgImage, "status.png")
         }
@@ -107,12 +111,26 @@ extension Controller {
                 }
             }
         }
-        click(263, 21)
+        click(85, 300)
+        check(surface.showingMemory, "memory details")
+        await sleep(0.55)
+        check(surface.processTotal >= 0 && surface.image != nil, "process ranking delivered")
+        click(289, 24)
+        check(seconds == 300, "five minute memory history")
+        surface.cancelOperation(nil)
+        check(
+            !surface.showingMemory && popover.isShown && surface.processTotal == -1, "memory back and cleanup")
+        click(85, 300)
+        click(55, 24)
+        await sleep(0.1)
+        check(!surface.showingMemory && surface.processTotal == -1, "ignore late process results")
+        click(227, 24)
+        click(289, 24)
         check(seconds == 300, "five minute click")
         write(surface.image, "five.png")
-        click(204, 21)
+        click(227, 24)
         check(seconds == 60, "one minute click")
-        click(129, 21)
+        click(144, 24)
         check(policy.paused, "pause")
         let frozen = latest.last
         await sleep(1.2)
@@ -124,6 +142,7 @@ extension Controller {
             await sleep(0.2)
             check(latest.generation == generation && policy.scope == .named(name), "paused interface change")
             check(latest.history.map(\.cpu) == history.map(\.cpu), "frozen CPU history")
+            check(latest.history.map(\.memory) == history.map(\.memory), "frozen memory history")
             check(latest.last?.time == frozen?.time, "no sample while paused")
             check(latest.history.allSatisfy { $0.network == nil }, "old network history removed")
             options.performActionForItem(at: 0)
@@ -148,22 +167,35 @@ extension Controller {
         }
         let dt = SystemSensors.time - before
         if let modes = menu().item(at: 1)?.submenu {
+            modes.performActionForItem(at: 0)
+            modes.performActionForItem(at: 2)
+            check(mode == .memory && item?.length == 34, "memory-only status")
+            check(menu().item(at: 1)?.submenu?.item(at: 1)?.isEnabled == false, "last visible metric")
+            for style in [MemoryStyle.meter, .ring, .percent] {
+                let index = modes.indexOfItem(withTitle: style.label)
+                check(index >= 0, "memory menu item")
+                modes.performActionForItem(at: index)
+                check(memoryStyle == style && item?.length == style.width + 8, "memory style")
+            }
+            modes.performActionForItem(at: 0)
             modes.performActionForItem(at: 1)
             check(mode == .network, "network-only status")
             modes.performActionForItem(at: 2)
+            modes.performActionForItem(at: 0)
             check(mode == .cpu, "CPU-only status")
             modes.performActionForItem(at: 0)
-            check(mode == .both, "combined status")
+            modes.performActionForItem(at: 1)
+            check(mode == .all, "combined status")
             for style in [CPUStyle.meter, .history, .cores, .percent] {
                 let index = modes.indexOfItem(withTitle: style.label)
                 check(index >= 0, "CPU menu item")
                 modes.performActionForItem(at: index)
                 check(cpuStyle == style && item?.length == lastDisplay?.itemLength, "CPU menu style")
                 if style == .meter || style == .percent {
-                    check(item?.length == 93 && button.image?.size.width == 85, "unframed CPU width")
+                    check(item?.length == 124 && button.image?.size.width == 116, "unframed CPU width")
                 }
                 if style == .history {
-                    check(item?.length == 108 && lastDisplay?.history.isEmpty == false, "history line")
+                    check(item?.length == 139 && lastDisplay?.history.isEmpty == false, "history line")
                     write(
                         (button.image?.representations.first as? NSBitmapImageRep)?.cgImage,
                         "status-history.png")
@@ -201,7 +233,7 @@ extension Controller {
             check(false, "missing interval menu")
         }
         emit(
-            "PASS 100 popover cycles in \(String(format:"%.2f",dt))s, live refresh, 4 CPU styles, light/dark, 1x/2x, 1min/5min, pause, simulated sleep/wake, hidden rendering"
+            "PASS 100 popover cycles in \(String(format:"%.2f",dt))s, live refresh, memory details, 3 memory styles, 4 CPU styles, light/dark, 1x/2x, 1min/5min, pause, simulated sleep/wake, hidden rendering"
         )
         NSApp.terminate(nil)
     }

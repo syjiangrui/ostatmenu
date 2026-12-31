@@ -2,15 +2,29 @@ import AppKit
 import CoreText
 import MonitorCore
 
-enum DisplayMode: Int, CaseIterable {
-    case both, network, cpu
+struct DisplayMode: OptionSet {
+    let rawValue: Int
+    static let network = Self(rawValue: 1)
+    static let cpu = Self(rawValue: 2)
+    static let memory = Self(rawValue: 4)
+    static let all: Self = [.network, .memory, .cpu]
+
+    // Legacy 1 and 2 were explicit single-metric choices. Zero was the default.
+    static func restored(_ raw: Int) -> Self {
+        (1...all.rawValue).contains(raw) ? Self(rawValue: raw) : .all
+    }
+}
+
+enum MemoryStyle: Int, CaseIterable {
+    case percent, meter, ring
     var label: String {
         switch self {
-        case .both: return "网速和 CPU"
-        case .network: return "仅网速"
-        case .cpu: return "仅 CPU"
+        case .percent: return "内存百分比"
+        case .meter: return "内存负载条"
+        case .ring: return "内存圆环"
         }
     }
+    var width: CGFloat { self == .ring ? 20 : 26 }
 }
 
 enum CPUStyle: Int, CaseIterable {
@@ -80,6 +94,8 @@ struct CoreBars: Equatable {
 struct StatusDisplay {
     let mode: DisplayMode
     let style: CPUStyle
+    let memoryStyle: MemoryStyle
+    let memoryLevel: Int
     let cpu, down, up: String
     let paused: Bool
     let level: Int
@@ -91,22 +107,27 @@ struct StatusDisplay {
     private static let historyCount = 12
     private static let hostCoreCount = ProcessInfo.processInfo.processorCount
 
-    init(mode: DisplayMode, style: CPUStyle, snapshot: Snapshot, paused: Bool, fallbackCoreCount: Int? = nil) {
+    init(
+        mode: DisplayMode, style: CPUStyle, snapshot: Snapshot, paused: Bool,
+        memoryStyle: MemoryStyle = .percent, fallbackCoreCount: Int? = nil
+    ) {
         self.mode = mode
         self.style = style
         self.paused = paused
+        self.memoryStyle = memoryStyle
         let sample = snapshot.last
+        memoryLevel = sample?.memory.map { Int(($0.fraction * 100).rounded()) } ?? -1
         level = sample?.cpu.map { Int(($0.total * 100).rounded()) } ?? -1
         cpu = level < 0 ? "—" : "\(level)%"
         down = Self.rate(sample?.network?.down)
         up = Self.rate(sample?.network?.up)
         history =
-            style == .history && mode != .network
+            style == .history && mode.contains(.cpu)
             ? snapshot.history.suffix(Self.historyCount).map { s in
                 s.cpu.map { Int(($0.total * 100).rounded()) }
             } : []
         coreBars =
-            style == .cores && mode != .network
+            style == .cores && mode.contains(.cpu)
             ? CoreBars(sample?.cpu?.cores, fallbackCount: fallbackCoreCount ?? Self.hostCoreCount) : nil
     }
 
@@ -124,11 +145,13 @@ struct StatusDisplay {
         return String(format: decimal ? "%.1f " : "%.0f ", v) + units[index]
     }
 
+    private var memoryText: String { memoryLevel < 0 ? "—" : "\(memoryLevel)%" }
+
     var summary: String {
         if paused { return "oStatMenu 已暂停" }
         let base = "上传 \(up)　下载 \(down)　CPU \(cpu)"
-        if let coreBars { return "\(base) · \(coreBars.loads.count) 核" }
-        return base
+        let cores = coreBars.map { " · \($0.loads.count) 核" } ?? ""
+        return "\(base)\(cores)　内存 \(memoryText)"
     }
 
     private var cpuWidth: CGFloat {
@@ -141,19 +164,22 @@ struct StatusDisplay {
 
     // Keep the status item anchored even when rates cross unit boundaries.
     var width: CGFloat {
-        switch mode {
-        case .both: return Self.networkWidth + Self.gap + cpuWidth
-        case .network: return Self.networkWidth
-        case .cpu: return cpuWidth
-        }
+        var result: CGFloat = 0
+        if mode.contains(.network) { result += Self.networkWidth }
+        if mode.contains(.memory) { result += memoryStyle.width }
+        if mode.contains(.cpu) { result += cpuWidth }
+        return result + CGFloat(mode.rawValue.nonzeroBitCount - 1) * Self.gap
     }
     var itemLength: CGFloat { width + 8 }
 
     func drawsSameImage(as other: StatusDisplay) -> Bool {
         if paused || other.paused { return paused == other.paused && width == other.width }
         guard mode == other.mode else { return false }
-        if mode != .cpu && (up != other.up || down != other.down) { return false }
-        if mode == .network { return true }
+        if mode.contains(.network) && (up != other.up || down != other.down) { return false }
+        if mode.contains(.memory) && (memoryStyle != other.memoryStyle || memoryLevel != other.memoryLevel) {
+            return false
+        }
+        if !mode.contains(.cpu) { return true }
         guard style == other.style else { return false }
         switch style {
         case .percent, .meter: return level == other.level
@@ -184,8 +210,11 @@ struct StatusDisplay {
                 context.fillPath()
             }
         } else {
-            if mode != .cpu { drawNetwork(context) }
-            if mode != .network { drawCPU(context, origin: width - cpuWidth) }
+            if mode.contains(.network) { drawNetwork(context) }
+            if mode.contains(.memory) {
+                drawMemory(context, origin: mode.contains(.network) ? Self.networkWidth + Self.gap : 0)
+            }
+            if mode.contains(.cpu) { drawCPU(context, origin: width - cpuWidth) }
         }
         rep.size = size
         image.addRepresentation(rep)
@@ -229,28 +258,58 @@ struct StatusDisplay {
         }
     }
 
+    private func drawReading(
+        _ context: CGContext, at x: CGFloat, title: String, value: String, level: Int, meter: Bool
+    ) {
+        text(title, in: context, x: x, baseline: 13, size: 9.5, width: 26, centered: true)
+        guard meter, level >= 0 else {
+            text(value, in: context, x: x, baseline: 2.5, size: 10.5, width: 26, centered: true)
+            return
+        }
+        let track = CGRect(x: x + 1, y: 3, width: 24, height: 6)
+        context.saveGState()
+        context.addPath(CGPath(roundedRect: track, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
+        context.clip()
+        context.setFillColor(gray: 0, alpha: 0.22)
+        context.fill(track)
+        if level > 0 {
+            context.setFillColor(gray: 0, alpha: 1)
+            context.fill(
+                CGRect(
+                    x: track.minX, y: track.minY, width: max(1, track.width * CGFloat(level) / 100),
+                    height: track.height))
+        }
+        context.restoreGState()
+    }
+
+    private func drawMemory(_ context: CGContext, origin x: CGFloat) {
+        if memoryStyle != .ring {
+            drawReading(
+                context, at: x, title: "MEM", value: memoryText, level: memoryLevel,
+                meter: memoryStyle == .meter)
+            return
+        }
+        let center = CGPoint(x: x + 10, y: 11)
+        context.saveGState()
+        context.setLineWidth(3)
+        context.setStrokeColor(gray: 0, alpha: 0.25)
+        context.strokeEllipse(in: CGRect(x: x + 2, y: 3, width: 16, height: 16))
+        if memoryLevel > 0 {
+            context.setStrokeColor(gray: 0, alpha: 1)
+            context.addArc(
+                center: center, radius: 8, startAngle: .pi / 2,
+                endAngle: .pi / 2 - .pi * CGFloat(memoryLevel) / 50, clockwise: true)
+            context.strokePath()
+        } else if memoryLevel < 0 {
+            context.fill(CGRect(x: x + 7, y: 10.5, width: 6, height: 1))
+        }
+        context.restoreGState()
+    }
+
     private func drawCPU(_ context: CGContext, origin x: CGFloat) {
         switch style {
         case .percent, .meter:
-            text("CPU", in: context, x: x, baseline: 13, size: 9.5, width: cpuWidth, centered: true)
-            if style == .percent || level < 0 {
-                text(cpu, in: context, x: x, baseline: 2.5, size: 10.5, width: cpuWidth, centered: true)
-            } else {
-                let track = CGRect(x: x + 1, y: 3, width: cpuWidth - 2, height: 6)
-                context.saveGState()
-                context.addPath(CGPath(roundedRect: track, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
-                context.clip()
-                context.setFillColor(gray: 0, alpha: 0.22)
-                context.fill(track)
-                if level > 0 {
-                    context.setFillColor(gray: 0, alpha: 1)
-                    context.fill(
-                        CGRect(
-                            x: track.minX, y: track.minY,
-                            width: max(1, track.width * CGFloat(level) / 100), height: track.height))
-                }
-                context.restoreGState()
-            }
+            drawReading(context, at: x, title: "CPU", value: cpu, level: level, meter: style == .meter)
         case .history, .cores:
             let frame = CGRect(x: x, y: 1, width: cpuWidth, height: 20)
             context.saveGState()
