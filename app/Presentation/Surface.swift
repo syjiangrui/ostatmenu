@@ -14,7 +14,6 @@ final class Surface: NSView {
     private var scope = ""
     private var duration = 60
     private var paused = false
-    private var interval = 1
     private var pointer = NSPoint(x: -1, y: -1)
     private var pressed: Int32 = 0
     private var tracking: NSTrackingArea?
@@ -95,12 +94,11 @@ final class Surface: NSView {
         drawFrame()
     }
 
-    func present(_ data: Snapshot, seconds: Int, scope: String, paused: Bool, interval: Int, summary: String) {
+    func present(_ data: Snapshot, seconds: Int, scope: String, paused: Bool, summary: String) {
         guard active else { return }
         self.scope = scope
         self.duration = seconds
         self.paused = paused
-        self.interval = interval
         setAccessibilityLabel(summary + "，\(scope)，最近 \(seconds/60) 分钟")
         let time = data.last?.time ?? 0
         points = data.history.map { s in
@@ -126,7 +124,7 @@ final class Surface: NSView {
                         points: history.baseAddress, cores: values.baseAddress, interface_name: name,
                         count: UInt32(history.count), core_count: UInt32(values.count),
                         interface_bytes: UInt32(scope.utf8.count),
-                        window_seconds: UInt32(duration), paused: paused ? 1 : 0, interval: UInt32(interval),
+                        window_seconds: UInt32(duration), paused: paused ? 1 : 0, interval: 1,
                         light: effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua ? 1 : 0,
                         hover_x: Float(pointer.x), hover_y: Float(pointer.y))
                     return om_render(panel, &input, &frame)

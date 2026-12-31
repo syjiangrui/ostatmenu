@@ -78,16 +78,16 @@ extension Controller {
         let panel = Surface()
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.show(scale: 1)
-        panel.present(latest, seconds: 60, scope: interfaceLabel, paused: false, interval: 1, summary: "")
+        panel.present(latest, seconds: 60, scope: interfaceLabel, paused: false, summary: "")
         check(panel.image?.width == Int(OM_WIDTH), "1x")
         write(panel.image, "live-1x.png")
         panel.show(scale: 2)
-        panel.present(latest, seconds: 60, scope: interfaceLabel, paused: false, interval: 1, summary: "")
+        panel.present(latest, seconds: 60, scope: interfaceLabel, paused: false, summary: "")
         check(panel.image?.width == Int(OM_WIDTH) * 2, "2x")
         write(panel.image, "live-2x.png")
         let dark = panel.image
         panel.appearance = NSAppearance(named: .aqua)
-        panel.present(latest, seconds: 60, scope: interfaceLabel, paused: false, interval: 1, summary: "")
+        panel.present(latest, seconds: 60, scope: interfaceLabel, paused: false, summary: "")
         write(panel.image, "light-2x.png")
         check(panel.image !== dark, "appearance switch")
         panel.hide()
@@ -117,6 +117,18 @@ extension Controller {
         let frozen = latest.last
         await sleep(1.2)
         check(latest.last == frozen, "pause suppressed delivery")
+        if let name = latest.interfaces.first {
+            let history = latest.history
+            let options = interfaces()
+            options.performActionForItem(at: 2)
+            await sleep(0.2)
+            check(latest.generation == generation && policy.scope == .named(name), "paused interface change")
+            check(latest.history.map(\.cpu) == history.map(\.cpu), "frozen CPU history")
+            check(latest.last?.time == frozen?.time, "no sample while paused")
+            check(latest.history.allSatisfy { $0.network == nil }, "old network history removed")
+            options.performActionForItem(at: 0)
+            emit("paused interface change: preserved \(history.count) CPU samples")
+        }
         sleeping()
         waking()
         popover.behavior = .transient

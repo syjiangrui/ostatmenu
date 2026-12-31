@@ -22,7 +22,6 @@ struct Dashboard {
     cores: Vec<f64>,
     network: String,
     seconds: u32,
-    interval: u32,
     paused: bool,
     light: bool,
     hover: (f32, f32),

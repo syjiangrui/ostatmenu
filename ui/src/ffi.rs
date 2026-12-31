@@ -22,7 +22,7 @@ pub struct Input {
     name_len: u32,
     seconds: u32,
     paused: u32,
-    interval: u32,
+    _interval: u32, // Reserved for ABI 2.
     light: u32,
     hover_x: f32,
     hover_y: f32,
@@ -96,7 +96,6 @@ pub unsafe extern "C" fn om_render(
         || (input.core_count != 0 && input.cores.is_null())
         || input.name.is_null()
         || !matches!(input.seconds, 60 | 300)
-        || !(1..=10).contains(&input.interval)
     {
         return -1;
     }
@@ -116,7 +115,6 @@ pub unsafe extern "C" fn om_render(
         d.network.push_str(name);
         d.seconds = input.seconds;
         d.paused = input.paused != 0;
-        d.interval = input.interval;
         d.light = input.light != 0;
         d.hover = (input.hover_x, input.hover_y);
         let result = panel.ctx.frame(&mut panel.target, d);

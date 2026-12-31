@@ -6,53 +6,61 @@ public final class Sampler: @unchecked Sendable {
     public let snapshots: AsyncStream<Snapshot>
     private let sink: AsyncStream<Snapshot>.Continuation
     private let queue = DispatchQueue(label: "local.ostata.samples", qos: .utility)
-    private var timer: DispatchSourceTimer?
-    private var period: Double = 2
+    private let timer: DispatchSourceTimer
+    private var period: Double?
+    private var generation = 0
+    private var interfaces = [String]()
     private var monitor = Monitor()
 
     public init() {
         (snapshots, sink) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+        timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.setEventHandler { [weak self] in self?.sample() }
+        timer.activate()
     }
 
     public func configure(_ policy: SamplingPolicy, generation: Int) {
         queue.async { [self] in
-            timer?.cancel()
-            timer = nil
-            monitor.reset()
-            guard let interval = policy.interval else { return }
-            period = interval
-            let source = DispatchSource.makeTimerSource(queue: queue)
-            source.setEventHandler { [weak self] in
-                guard let self else { return }
-                let cpu = SystemSensors.cpu()
-                let network = SystemSensors.network()
-                self.monitor.record(
-                    time: SystemSensors.time, cpu: cpu, network: network,
-                    scope: policy.scope, interval: self.period)
-                let names = network?.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending } ?? []
-                self.sink.yield(
-                    Snapshot(history: self.monitor.history, interfaces: names, generation: generation))
+            self.generation = generation
+            monitor.select(policy.scope)
+            let previous = period
+            period = policy.interval
+            if previous == nil, period != nil {
+                monitor.reset()
+                sample()
+            } else {
+                // Reissue the latest history under the new generation, including when paused.
+                publish()
             }
-            source.schedule(deadline: .now(), repeating: interval, leeway: .milliseconds(75))
-            timer = source
-            source.resume()
+            if previous != period { schedule() }
         }
     }
 
-    // Changing visibility must preserve baselines, especially when opening and closing rapidly.
-    public func reschedule(seconds: Double) {
-        queue.async { [self] in
-            guard let timer, seconds != period else { return }
-            let elapsed = SystemSensors.time - (monitor.history.last?.time ?? SystemSensors.time)
-            period = seconds
-            timer.schedule(
-                deadline: .now() + max(0.05, seconds - elapsed), repeating: seconds,
-                leeway: .milliseconds(75))
+    private func schedule() {
+        guard let period, let last = monitor.history.last else {
+            timer.schedule(deadline: .distantFuture)
+            return
         }
+        let elapsed = SystemSensors.time - last.time
+        timer.schedule(
+            deadline: .now() + max(0.05, period - elapsed), repeating: period, leeway: .milliseconds(75))
+    }
+
+    private func sample() {
+        guard let period else { return }
+        let cpu = SystemSensors.cpu()
+        let network = SystemSensors.network()
+        monitor.record(time: SystemSensors.time, cpu: cpu, network: network, interval: period)
+        interfaces = network?.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending } ?? []
+        publish()
+    }
+
+    private func publish() {
+        sink.yield(Snapshot(history: monitor.history, interfaces: interfaces, generation: generation))
     }
 
     deinit {
-        timer?.cancel()
+        timer.cancel()
         sink.finish()
     }
 }

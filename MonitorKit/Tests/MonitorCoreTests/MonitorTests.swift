@@ -44,7 +44,7 @@ final class MonitorTests: XCTestCase {
     func testReconnectResetAndIdle() {
         var m = Monitor()
         for (t, c) in [link(500, 20), link(700, 80), link(3, 5), link(4, 8, 2), link(4, 8, 2)].enumerated() {
-            m.record(time: Double(t), cpu: nil, network: ["en1": c], scope: .automatic, interval: 1)
+            m.record(time: Double(t), cpu: nil, network: ["en1": c], interval: 1)
         }
         XCTAssertNil(m.history.first?.network)
         XCTAssertEqual(m.history[1].network?.down, 200)
@@ -55,30 +55,104 @@ final class MonitorTests: XCTestCase {
     func testChangingSelectionDoesNotMixHistories() {
         var m = Monitor()
         for i in 0...3 {
+            if i == 2 { m.select(.named("en1")) }
             m.record(
                 time: Double(i), cpu: [Ticks(user: UInt32(i), system: 0, idle: 0)],
-                network: ["en1": link(UInt64(i), 0)], scope: i < 2 ? .automatic : .named("en1"), interval: 1)
+                network: ["en1": link(UInt64(i), 0)], interval: 1)
         }
         XCTAssertEqual(m.history[1].cpu?.total, 1)
+        XCTAssertEqual(m.history[2].cpu?.total, 1)
         XCTAssertNil(m.history[1].network)
         XCTAssertNil(m.history[2].network)
         XCTAssertEqual(m.history[3].network?.down, 1)
     }
+    func testShorteningPeriodAcceptsTheLastLongIntervalOnlyOnce() {
+        var m = Monitor()
+        for (time, interval) in [(0, 5), (5, 1), (10, 1)] {
+            m.record(
+                time: Double(time), cpu: [Ticks(user: UInt32(time), system: 0, idle: 0)],
+                network: ["en1": link(UInt64(time) * 100, 0)], interval: Double(interval))
+        }
+        XCTAssertEqual(m.history[1].cpu?.total, 1)
+        XCTAssertEqual(m.history[1].network?.down, 100)
+        XCTAssertNil(m.history[2].cpu)
+        XCTAssertNil(m.history[2].network)
+    }
+
+    func testSamplerReconfiguresWithoutInsertingEmptyReadings() async throws {
+        let sampler = Sampler()
+        let finished = expectation(description: "Snapshots from the live sampling queue")
+        let consumer = Task {
+            defer { finished.fulfill() }
+            var frames = sampler.snapshots.makeAsyncIterator()
+            func next(_ generation: Int) async throws -> Snapshot {
+                let value = await frames.next()
+                let frame = try XCTUnwrap(value)
+                XCTAssertEqual(frame.generation, generation)
+                return frame
+            }
+
+            var policy = SamplingPolicy(seconds: 1)
+            sampler.configure(policy, generation: 1)
+            _ = try await next(1)
+            let live = try await next(1)
+            XCTAssertNotNil(live.last?.cpu)
+
+            sampler.configure(policy, generation: 2)
+            let same = try await next(2)
+            XCTAssertEqual(same.history, live.history)
+            policy.seconds = 2
+            sampler.configure(policy, generation: 3)
+            let rescheduled = try await next(3)
+            XCTAssertEqual(rescheduled.history, live.history)
+            let tick = try await next(3)
+            XCTAssertNotNil(tick.last?.cpu)
+            XCTAssertGreaterThan(try XCTUnwrap(tick.last).time - XCTUnwrap(live.last).time, 1.5)
+
+            policy.scope = .named(tick.interfaces.first ?? "en0")
+            sampler.configure(policy, generation: 4)
+            let switched = try await next(4)
+            XCTAssertEqual(switched.last?.cpu, tick.last?.cpu)
+            XCTAssertTrue(switched.history.allSatisfy { $0.network == nil })
+            let fresh = try await next(4)
+            XCTAssertNotNil(fresh.last?.cpu)
+            XCTAssertNil(fresh.last?.network)
+
+            policy.paused = true
+            sampler.configure(policy, generation: 5)
+            let paused = try await next(5)
+            policy.scope = .automatic
+            sampler.configure(policy, generation: 6)
+            let frozen = try await next(6)
+            XCTAssertEqual(frozen.history, paused.history)
+            XCTAssertEqual(frozen.last, fresh.last)
+
+            policy.paused = false
+            sampler.configure(policy, generation: 7)
+            let resumed = try await next(7)
+            XCTAssertNil(resumed.last?.cpu)
+            XCTAssertNil(resumed.last?.network)
+        }
+        await fulfillment(of: [finished], timeout: 12)
+        consumer.cancel()
+        try await consumer.value
+    }
+
     func testHistoryBoundAndWakeBaselines() {
         var m = Monitor()
         for i in 0...700 {
             m.record(
                 time: Double(i), cpu: [Ticks(user: UInt32(i), system: 0, idle: 0)],
-                network: ["en0": link(UInt64(i), 10)], scope: .automatic, interval: 1)
+                network: ["en0": link(UInt64(i), 10)], interval: 1)
         }
         XCTAssertEqual(m.history.count, 301)
         m.record(
-            time: 731, cpu: [zero], network: ["en0": link(987_654_321, 100)], scope: .automatic, interval: 1)
+            time: 731, cpu: [zero], network: ["en0": link(987_654_321, 100)], interval: 1)
         XCTAssertNil(m.history.last?.network)
         XCTAssertNil(m.history.last?.cpu)
         m.reset()
         m.record(
-            time: 732, cpu: [zero], network: ["en0": link(999_999_999, 100)], scope: .automatic, interval: 1)
+            time: 732, cpu: [zero], network: ["en0": link(999_999_999, 100)], interval: 1)
         XCTAssertNil(m.history.last?.network)
         XCTAssertEqual(m.history.first?.time, 432)
     }

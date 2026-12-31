@@ -69,9 +69,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let stream = sampler.snapshots
         streamTask = Task { [weak self] in
             for await snapshot in stream {
-                guard let self, snapshot.generation == self.generation, self.policy.interval != nil else {
-                    continue
-                }
+                guard let self, snapshot.generation == self.generation else { continue }
                 self.latest = snapshot
                 self.update()
             }
@@ -99,9 +97,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applyPolicy() {
         generation += 1
-        if policy.interval != nil { latest = Snapshot(interfaces: latest.interfaces, generation: generation) }
         sampler.configure(policy, generation: generation)
-        update()
     }
 
     func save() {
@@ -150,17 +146,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let display = StatusDisplay(
             mode: mode, style: cpuStyle, snapshot: latest, paused: policy.paused,
             fallbackCoreCount: lastDisplay?.coreBars?.loads.count)
-        if display != lastDisplay, let button = item?.button {
+        if let button = item?.button {
             if lastDisplay?.itemLength != display.itemLength { item?.length = display.itemLength }
-            button.image = display.image()
-            button.toolTip = display.summary + "\n单击查看历史，右键打开设置"
-            button.setAccessibilityValue(display.summary)
+            if lastDisplay?.drawsSameImage(as: display) != true { button.image = display.image() }
+            if lastDisplay?.summary != display.summary {
+                button.toolTip = display.summary + "\n单击查看历史，右键打开设置"
+                button.setAccessibilityValue(display.summary)
+                button.image?.accessibilityDescription = display.summary
+            }
             lastDisplay = display
         }
         if surface.active {
             surface.present(
-                latest, seconds: seconds, scope: interfaceLabel, paused: policy.paused,
-                interval: Int(policy.interval ?? Double(max(1, policy.seconds))), summary: display.summary)
+                latest, seconds: seconds, scope: interfaceLabel, paused: policy.paused, summary: display.summary
+            )
         }
     }
 
@@ -194,7 +193,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func showPopover(_ button: NSStatusBarButton) {
         policy.expanded = true
-        if let period = policy.interval { sampler.reschedule(seconds: period) }
+        applyPolicy()
         surface.show(scale: button.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
         update()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -213,7 +212,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func stopPresentation() {
         surface.hide()
         policy.expanded = false
-        if let period = policy.interval { sampler.reschedule(seconds: period) }
+        applyPolicy()
     }
 
     func performPanelAction(_ value: Int32) {

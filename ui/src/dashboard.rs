@@ -115,18 +115,6 @@ fn pct(v: f64) -> String {
         "—".into()
     }
 }
-fn graph_x(pt: &Point, secs: u32) -> f32 {
-    RIGHT - SPAN * (pt.age / secs as f64) as f32
-}
-fn elapsed(pt: &Point) -> String {
-    let age = pt.age.round() as u32;
-    if age == 0 {
-        "最新".into()
-    } else {
-        format!("{age} 秒前")
-    }
-}
-
 // Integrate each sample over the period it represents. CPU and network can have
 // independent gaps. A 3-second background sample covers three 1-second columns.
 #[derive(Clone, Copy, Default)]
@@ -152,6 +140,13 @@ struct Column {
     net: Pair,
     cpu: Pair,
 }
+
+struct Hover<'a> {
+    column: &'a Column,
+    center: f32,
+    range: String,
+}
+
 fn bins(samples: &[Point], seconds: u32, cols: &mut [Column]) {
     let span = seconds as f64 / cols.len() as f64;
     let mut older = seconds as f64;
@@ -229,26 +224,37 @@ impl Dashboard {
         }
     }
 
-    fn hovered<'a>(&self, samples: &'a [Point], (top, bottom): (f32, f32)) -> Option<&'a Point> {
+    fn hovered<'a>(&self, cols: &'a [Column], (top, bottom): (f32, f32)) -> Option<Hover<'a>> {
         let (x, y) = self.hover;
         if !(LEFT..=RIGHT).contains(&x) || !(top..=bottom).contains(&y) {
             return None;
         }
-        let at = (RIGHT - x) as f64 / SPAN as f64 * self.seconds as f64;
-        let near = samples
-            .iter()
-            .min_by(|a, b| (a.age - at).abs().total_cmp(&(b.age - at).abs()))?;
-        // Past points can be from a different interval than the current timer.
-        ((near.age - at).abs() <= f64::from(self.interval.max(3)) + 0.5).then_some(near)
+        // Column zero is the rightmost (newest). The left edge belongs to the oldest.
+        let step = SPAN / cols.len() as f32;
+        let i = (((RIGHT - x) / step) as usize).min(cols.len() - 1);
+        let span = self.seconds as f64 / cols.len() as f64;
+        let start = i as f64 * span;
+        let end = (i + 1) as f64 * span;
+        let digits = usize::from(self.seconds == 300);
+        Some(Hover {
+            column: &cols[i],
+            center: RIGHT - step * (i as f32 + 0.5),
+            range: format!("{start:.digits$}–{end:.digits$} 秒前"),
+        })
     }
 
     fn traffic(&self, p: &mut Painter<'_>, samples: &[Point], cols: &[Column], c: &Palette) {
         card(p, 42., 203., c);
         p.text(bold(14.), (LEFT, 50.), "网络", c.ink);
-        let hover = self.hovered(samples, NET);
-        if let Some(s) = hover {
-            p.text(font(11.), (59., 52.), elapsed(s), c.dim);
+        let hover = self.hovered(cols, NET);
+        let (up, down) = match &hover {
+            Some(h) => {
+                p.text(font(11.), (59., 52.), &h.range, c.dim);
+                h.column.net.values()
+            }
+            None => samples.last().map(|s| (s.up, s.down)),
         }
+        .unwrap_or((-1., -1.));
         if hit(self.hover.0, self.hover.1) == Action::Interfaces {
             p.rounded(
                 Rect::new(
@@ -264,10 +270,9 @@ impl Dashboard {
         right(p, font(11.5), 309., 51.5, &self.network, c.sub);
         p.line((315., 57.), (319., 61.), 1.4, c.sub);
         p.line((319., 61.), (323., 57.), 1.4, c.sub);
-        let now = hover.or(samples.last());
         for (x, sign, label, value, color) in [
-            (LEFT, -1., "上传", now.map_or(-1., |s| s.up), c.purple),
-            (182., 1., "下载", now.map_or(-1., |s| s.down), c.blue),
+            (LEFT, -1., "上传", up, c.purple),
+            (182., 1., "下载", down, c.blue),
         ] {
             arrow(p, x + 5., 84., sign, color);
             p.text(bold(11.5), (x + 14., 76.5), label, c.sub);
@@ -301,8 +306,8 @@ impl Dashboard {
             }
         }
         p.line((LEFT, mid), (RIGHT, mid), 1., c.track);
-        if let Some(s) = hover {
-            let x = graph_x(s, self.seconds);
+        if let Some(h) = hover {
+            let x = h.center;
             p.line((x, NET.0), (x, NET.1), 1., c.ink);
             dot(p, x, mid, 2.5, c.ink);
         }
@@ -344,13 +349,15 @@ impl Dashboard {
     fn cpu(&self, p: &mut Painter<'_>, samples: &[Point], cols: &[Column], c: &Palette) {
         card(p, 211., 388., c);
         p.text(bold(14.), (LEFT, 221.), "CPU", c.ink);
-        let hover = self.hovered(samples, CPU);
-        if let Some(s) = hover {
-            p.text(font(11.), (59., 223.), elapsed(s), c.dim);
+        let hover = self.hovered(cols, CPU);
+        let (user, system) = match &hover {
+            Some(h) => {
+                p.text(font(11.), (59., 223.), &h.range, c.dim);
+                h.column.cpu.values()
+            }
+            None => samples.last().map(|s| (s.user, s.system)),
         }
-        let (user, system) = hover
-            .or(samples.last())
-            .map_or((-1., -1.), |s| (s.user, s.system));
+        .unwrap_or((-1., -1.));
         let total = (user + system).min(1.);
         right(p, bold(20.), RIGHT, 216., &pct(total), c.ink);
         grid(p, CPU, c);
@@ -366,8 +373,8 @@ impl Dashboard {
             p.rect(Rect::new(x, CPU.1 - uh, step - 1., uh), c.blue);
             p.rect(Rect::new(x, CPU.1 - uh - sh, step - 1., sh), c.purple);
         }
-        if let Some(s) = hover {
-            let x = graph_x(s, self.seconds);
+        if let Some(h) = hover {
+            let x = h.center;
             p.line((x, CPU.0), (x, CPU.1), 1., c.ink);
         }
         if !samples.iter().any(|s| s.user >= 0.) {
@@ -455,6 +462,97 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample(age: f64, load: f64) -> Point {
+        Point {
+            age,
+            user: load,
+            system: 0.,
+            up: 0.,
+            down: load * 1000.,
+        }
+    }
+
+    #[test]
+    fn hover_reads_the_whole_interval_for_cpu_and_traffic() {
+        let samples = [sample(6., -1.), sample(3., 0.1), sample(0., 0.9)];
+        let mut cols = [Column::default(); 60];
+        bins(&samples, 60, &mut cols);
+        let x = RIGHT - SPAN * 2.5 / 60.;
+        let mut d = Dashboard {
+            seconds: 60,
+            hover: (x, CPU.0),
+            ..Default::default()
+        };
+        let h = d.hovered(&cols, CPU).unwrap();
+        assert_eq!(h.range, "2–3 秒前");
+        assert_eq!(h.center, x);
+        assert_eq!(h.column.cpu.values(), Some((0.9, 0.)));
+        assert!(d.hovered(&cols, NET).is_none());
+        d.hover.1 = NET.1;
+        let h = d.hovered(&cols, NET).unwrap();
+        assert_eq!(h.column.net.values(), Some((0., 900.)));
+    }
+
+    #[test]
+    fn five_minute_hover_shows_the_weighted_column_at_the_edges() {
+        let samples = [
+            sample(6., -1.),
+            sample(5., 0.1),
+            sample(4., 0.1),
+            sample(3., 0.1),
+            sample(2., 0.1),
+            sample(1., 0.1),
+            sample(0., 1.),
+        ];
+        let mut cols = [Column::default(); 76];
+        bins(&samples, 300, &mut cols);
+        let mut d = Dashboard {
+            seconds: 300,
+            hover: (RIGHT, CPU.1),
+            ..Default::default()
+        };
+        for x in [RIGHT, RIGHT - 2.] {
+            d.hover.0 = x;
+            let h = d.hovered(&cols, CPU).unwrap();
+            assert_eq!(h.center, RIGHT - 2.);
+            assert_eq!(h.range, "0.0–3.9 秒前");
+            assert_eq!(pct(h.column.cpu.values().unwrap().0), "32.8%");
+        }
+        d.hover.0 = LEFT;
+        let h = d.hovered(&cols, CPU).unwrap();
+        assert_eq!(h.center, LEFT + 2.);
+        assert_eq!(h.range, "296.1–300.0 秒前");
+        assert_eq!(h.column.cpu.values(), None);
+        d.hover.0 = LEFT - 0.1;
+        assert!(d.hovered(&cols, CPU).is_none());
+    }
+
+    #[test]
+    fn hover_does_not_bridge_a_pause_between_different_sampling_periods() {
+        let samples = [
+            sample(7., -1.),
+            sample(4., 0.1),
+            sample(1., -1.),
+            sample(0., 0.9),
+        ];
+        let mut cols = [Column::default(); 60];
+        bins(&samples, 60, &mut cols);
+        let mut d = Dashboard {
+            seconds: 60,
+            ..Default::default()
+        };
+        for (age, expected) in [(0.5, Some(0.9)), (1.5, None), (3.5, None), (4.5, Some(0.1))] {
+            d.hover = (RIGHT - SPAN * age / 60., CPU.0);
+            let h = d.hovered(&cols, CPU).unwrap();
+            assert_eq!(h.column.cpu.values().map(|v| v.0), expected);
+            assert_eq!(
+                h.column.net.values().map(|v| v.1),
+                expected.map(|v| v * 1000.)
+            );
+        }
+    }
+
     #[test]
     fn rate_units_round_cleanly() {
         assert_eq!(rate(-1.), ("—".to_owned(), ""));

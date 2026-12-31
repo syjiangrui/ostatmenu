@@ -75,7 +75,7 @@ struct CoreBars: Equatable {
     }
 }
 
-struct StatusDisplay: Equatable {
+struct StatusDisplay {
     let mode: DisplayMode
     let style: CPUStyle
     let cpu, down, up: String
@@ -146,6 +146,19 @@ struct StatusDisplay: Equatable {
         }
     }
     var itemLength: CGFloat { width + 8 }
+
+    func drawsSameImage(as other: StatusDisplay) -> Bool {
+        if paused || other.paused { return paused == other.paused && width == other.width }
+        guard mode == other.mode else { return false }
+        if mode != .cpu && (up != other.up || down != other.down) { return false }
+        if mode == .network { return true }
+        guard style == other.style else { return false }
+        switch style {
+        case .percent, .meter: return level == other.level
+        case .history: return history == other.history
+        case .cores: return coreBars == other.coreBars
+        }
+    }
 
     @MainActor func image() -> NSImage {
         let size = NSSize(width: width, height: 22)

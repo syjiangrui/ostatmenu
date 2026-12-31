@@ -104,30 +104,31 @@ public struct Snapshot: Sendable {
 public struct Monitor: Sendable {
     private var ticks: [Ticks]?
     private var counters: [String: Traffic]?
-    private var previousTime: Double?
+    private var previousInterval: Double = 0
     private var scope: InterfaceScope = .automatic
     public private(set) var history = [Sample]()
     public init() {}
 
     public mutating func reset() {
-        previousTime = nil
         counters = nil
         ticks = nil
     }
 
+    public mutating func select(_ selection: InterfaceScope) {
+        guard selection != scope else { return }
+        scope = selection
+        counters = nil
+        history = history.map { Sample(time: $0.time, cpu: $0.cpu, network: nil) }
+    }
+
     public mutating func record(
-        time: Double, cpu: [Ticks]?, network: [String: Traffic]?,
-        scope selected: InterfaceScope, interval: Double
+        time: Double, cpu: [Ticks]?, network: [String: Traffic]?, interval: Double
     ) {
-        if selected != scope {
-            scope = selected
-            counters = nil
-            history = history.map { Sample(time: $0.time, cpu: $0.cpu, network: nil) }
-        }
-        let elapsed = time - (previousTime ?? time)
-        if elapsed <= 0 || elapsed > interval * 3 {
+        let elapsed = time - (history.last?.time ?? time)
+        // A shorter schedule may take effect near the end of a valid longer period.
+        if elapsed <= 0 || elapsed > max(previousInterval, interval) * 3 {
             reset()
-            if let last = history.last, last.time >= time { history.removeAll(keepingCapacity: true) }
+            if elapsed <= 0 { history.removeAll(keepingCapacity: true) }
         }
         let load = cpu.flatMap { now in ticks.flatMap { Load.difference(now, from: $0) } }
         let rates = network.flatMap { now in
@@ -135,7 +136,7 @@ public struct Monitor: Sendable {
         }
         history.append(Sample(time: time, cpu: load, network: rates))
         while history.count > 301 || (history.first?.time ?? time) < time - 300 { history.removeFirst() }
-        previousTime = time
+        previousInterval = interval
         ticks = cpu
         counters = network
     }

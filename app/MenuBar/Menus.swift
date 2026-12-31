@@ -91,7 +91,6 @@ extension Controller {
     }
     @objc private func selectInterface(_ sender: NSMenuItem) {
         policy.scope = (sender.representedObject as? String).map(InterfaceScope.named) ?? .automatic
-        if policy.paused { latest = Snapshot(interfaces: latest.interfaces) }
         save()
         applyPolicy()
     }

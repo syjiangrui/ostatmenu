@@ -16,6 +16,7 @@ typedef struct {
     const OMPoint *points;
     const double *cores;
     const char *interface_name;
+    // ABI 2 keeps the unused interval slot. Pass 1 for older renderers.
     uint32_t count, core_count, interface_bytes, window_seconds, paused, interval, light;
     float hover_x, hover_y;
 } OMInput;

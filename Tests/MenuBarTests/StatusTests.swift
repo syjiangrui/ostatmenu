@@ -36,9 +36,33 @@ final class StatusTests: XCTestCase {
                 }
             }
             let net = Traffic(index: 1, received: UInt64(i) * down, sent: UInt64(i) * up)
-            monitor.record(time: Double(i), cpu: cpu, network: ["en0": net], scope: .automatic, interval: 1)
+            monitor.record(time: Double(i), cpu: cpu, network: ["en0": net], interval: 1)
         }
         return Snapshot(history: monitor.history)
+    }
+
+    func testOnlyVisibleReadingsInvalidateTheStatusImage() {
+        let sample = fixture(cores: [25, 75])
+        let fast = fixture(up: 99_000, cores: [25, 75])
+        let busy = fixture(cores: [100, 100])
+        for style in CPUStyle.allCases {
+            func display(_ mode: DisplayMode, _ data: Snapshot, paused: Bool = false) -> StatusDisplay {
+                StatusDisplay(mode: mode, style: style, snapshot: data, paused: paused)
+            }
+            for (mode, hidden, visible) in [(DisplayMode.cpu, fast, busy), (.network, busy, fast)] {
+                let original = display(mode, sample)
+                let changed = display(mode, hidden)
+                XCTAssertTrue(original.drawsSameImage(as: changed), style.label)
+                XCTAssertNotEqual(original.summary, changed.summary)
+                XCTAssertFalse(original.drawsSameImage(as: display(mode, visible)))
+                XCTAssertFalse(original.drawsSameImage(as: display(mode, sample, paused: true)))
+            }
+            let both = display(.both, sample)
+            XCTAssertFalse(both.drawsSameImage(as: display(.both, busy)))
+            XCTAssertFalse(both.drawsSameImage(as: display(.both, fast)))
+            XCTAssertTrue(
+                display(.both, sample, paused: true).drawsSameImage(as: display(.both, busy, paused: true)))
+        }
     }
 
     @MainActor func testOnlyChartsUseFrames() async throws {
@@ -115,7 +139,7 @@ final class StatusTests: XCTestCase {
         let a = display([0, 100, 25, 75])
         let b = display([100, 0, 75, 25])
         XCTAssertEqual(a.level, b.level)
-        XCTAssertNotEqual(a, b)
+        XCTAssertFalse(a.drawsSameImage(as: b))
         let current = display(Array(repeating: 50, count: 24))
         let pending = StatusDisplay(
             mode: .both, style: .cores, snapshot: Snapshot(), paused: false,
