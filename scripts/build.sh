@@ -12,11 +12,11 @@ fi
 swift build -c release
 bin="$(swift build -c release --show-bin-path)"
 touch .build/ostatmenu-linked
-bundle="$PWD/dist/ostatmenu.app"
+bundle="$PWD/dist/oStatMenu.app"
 resources="$bundle/Contents/Resources"
 mkdir -p "$bundle/Contents/MacOS" "$resources" .build/AppIcon.iconset
 cp app/Info.plist "$bundle/Contents/Info.plist"
-install -m 755 "$bin/ostatmenu" "$bundle/Contents/MacOS/ostatmenu"
+install -m 755 "$bin/oStatMenu" "$bundle/Contents/MacOS/oStatMenu"
 if [ ! -e .build/AppIcon.icns ] || [ scripts/icon.swift -nt .build/AppIcon.icns ]; then
     xcrun swift scripts/icon.swift "$PWD/.build/AppIcon.iconset"
     iconutil -c icns .build/AppIcon.iconset -o .build/AppIcon.icns

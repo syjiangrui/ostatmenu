@@ -1,4 +1,4 @@
-# ostatmenu
+# oStatMenu
 
 一款自用的 macOS 菜单栏监控工具。**上排看上传，下排看下载，旁边看 CPU。** 单击即可查看最近 1 分钟或 5 分钟的网络和 CPU 历史，以及每个逻辑核心的实时负载。
 
@@ -19,10 +19,10 @@
 - Rust 1.89 或更高版本和 Cargo。首次构建会下载 [Cargo.lock](ui/Cargo.lock) 锁定的依赖。
 
 ```sh
-git clone https://github.com/syjiangrui/osatamenu.git ostatmenu
+git clone https://github.com/syjiangrui/ostatmenu.git
 cd ostatmenu
 ./scripts/build.sh
-open dist/ostatmenu.app
+open dist/oStatMenu.app
 ```
 
 脚本会生成本机临时签名的应用包。启动后图标位于屏幕顶部的菜单栏，Dock 中不显示图标。首次采样先建立基线，默认约 3 秒后出现读数。更新时先从右键菜单退出旧版本，再构建并打开新版本。应用不会自动加入登录项。

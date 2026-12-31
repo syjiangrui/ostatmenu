@@ -1,4 +1,4 @@
-# ostatmenu 工程架构
+# oStatMenu 工程架构
 
 **0.1.5 支持 CPU 和网速常驻监控。** Swift AppKit 持有菜单栏与系统弹窗，Swift 后台队列读取系统计数，Rust 静态库使用 CPUI 绘制面板。全程只有一个进程和一个系统事件循环。项目说明和测试记录均使用 Markdown。
 

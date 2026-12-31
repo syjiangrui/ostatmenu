@@ -11,7 +11,7 @@ mkdir -p .build/verification
 OSTATMENU_PREVIEW_DIR="$PWD/.build/verification" swift test -c release
 if [[ "${1:-}" == "--smoke" ]]; then
     shift
-    app="$PWD/dist/ostatmenu.app/Contents/MacOS/ostatmenu"
+    app="$PWD/dist/oStatMenu.app/Contents/MacOS/oStatMenu"
     cd .build/verification
     "$app" --verify "$@"
 fi

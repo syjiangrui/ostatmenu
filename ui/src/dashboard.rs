@@ -182,7 +182,7 @@ impl Dashboard {
 
     fn header(&self, p: &mut Painter<'_>, c: &Palette) {
         let over = hit(self.hover.0, self.hover.1);
-        p.text(bold(14.), (15., 12.5), "ostatmenu", c.ink);
+        p.text(bold(14.), (15., 12.5), "oStatMenu", c.ink);
         if over == Action::Pause {
             p.rounded(Rect::new(102., 9., 62., 24.), 6., c.rule);
         }

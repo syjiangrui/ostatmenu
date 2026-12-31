@@ -2,7 +2,7 @@ import AppKit
 import MonitorCore
 import XCTest
 
-@testable import ostatmenu
+@testable import oStatMenu
 
 final class StatusTests: XCTestCase {
     func testCompactRate() {
