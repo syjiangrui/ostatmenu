@@ -33,16 +33,14 @@ enum CPUStyle: Int, CaseIterable {
 // Keep a slot for every Mach processor index, including idle cores and missing samples.
 struct CoreBars: Equatable {
     let loads: [Int?]
-    private var pitch: CGFloat {
-        switch loads.count {
-        case ...4: return 5
-        case ...8: return 4
-        case ...16: return 3
-        default: return 2
-        }
-    }
     var width: CGFloat {
-        max(27, CGFloat(loads.count) * pitch + 5)
+        let count = CGFloat(loads.count)
+        switch loads.count {
+        case ...5: return 27
+        case ...8: return count * 4 + 5
+        case ...16: return count * 3 + 5
+        default: return count * 2 + 5
+        }
     }
 
     init(_ readings: [Double?]?, fallbackCount: Int) {
@@ -54,11 +52,15 @@ struct CoreBars: Equatable {
     }
 
     func draw(in context: CGContext, plot: CGRect) {
-        let start = plot.midX - (CGFloat(loads.count) * pitch - 1) / 2
+        // Snap each boundary to the 2x grid, leaving 1 pt between adjacent bars.
+        let pitch = (plot.width + 1) * 2 / CGFloat(loads.count)
+        func edge(_ index: Int) -> CGFloat {
+            plot.minX + (CGFloat(index) * pitch).rounded() / 2
+        }
         context.saveGState()
         for (index, load) in loads.enumerated() {
-            let slot = CGRect(
-                x: start + CGFloat(index) * pitch, y: plot.minY, width: pitch - 1, height: plot.height)
+            let x = edge(index)
+            let slot = CGRect(x: x, y: plot.minY, width: edge(index + 1) - x - 1, height: plot.height)
             context.setFillColor(gray: 0, alpha: 0.22)
             context.fill(slot)
             if let load {
@@ -260,7 +262,7 @@ struct StatusDisplay {
                     cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
             context.strokePath()
             context.restoreGState()
-            let plot = frame.insetBy(dx: 3, dy: 2)
+            let plot = frame.insetBy(dx: 3, dy: 3)
             if style == .history {
                 drawHistory(in: context, plot: plot)
             } else {
@@ -271,7 +273,7 @@ struct StatusDisplay {
 
     // The newest sample stays at the right edge. Never join across a missing reading.
     private func drawHistory(in context: CGContext, plot: CGRect) {
-        let bounds = plot.insetBy(dx: 0.5, dy: 1)
+        let bounds = plot.insetBy(dx: 0.5, dy: 0)
         let step = bounds.width / CGFloat(Self.historyCount - 1)
         context.setLineWidth(1.35)
         for run in history.indices.split(whereSeparator: { history[$0] == nil }) {

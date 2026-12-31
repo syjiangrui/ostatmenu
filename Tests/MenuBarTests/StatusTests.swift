@@ -109,12 +109,21 @@ final class StatusTests: XCTestCase {
 
     @MainActor func testEveryCoreHasOneBarInSystemOrder() async throws {
         let levels: [UInt32?] = [100, 0, 50, nil, 25, 75]
-        for count in [1, 2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 48, 64, 128] {
+        for count in [1, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16, 20, 24, 32, 48, 64, 128] {
             let loads = (0..<count).map { levels[$0 % levels.count] }
             let display = StatusDisplay(
                 mode: .cpu, style: .cores, snapshot: fixture(cores: loads), paused: false)
             XCTAssertEqual(display.coreBars?.loads, loads.map { $0.map(Int.init) })
             let rep = try XCTUnwrap(display.image().representations.first as? NSBitmapImageRep)
+            // At 2x, leave four clear pixels between the stroke and each outer bar edge.
+            let w = rep.pixelsWide
+            let h = rep.pixelsHigh
+            for i in 0...4 {
+                let expected = i == 4
+                for (x, y) in [(2 + i, 22), (w - 3 - i, 22), (6, 4 + i), (6, h - 5 - i)] {
+                    XCTAssertEqual((rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0, expected)
+                }
+            }
             // Skip the frame and count runs of ink inside it, measuring each fill in pixels.
             var heights = [Int]()
             var inBar = false
@@ -128,7 +137,7 @@ final class StatusTests: XCTestCase {
                 }
                 inBar = ink
             }
-            XCTAssertEqual(heights, loads.map { Int($0 ?? 0) * 32 / 100 }, "logical cores = \(count)")
+            XCTAssertEqual(heights, loads.map { Int($0 ?? 0) * 28 / 100 }, "logical cores = \(count)")
         }
     }
 
