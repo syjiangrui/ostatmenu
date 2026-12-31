@@ -2,6 +2,8 @@
 
 2026-12-31 · macOS 个人自用版 · [使用说明](../README.md) · [现有架构](architecture.md) · [验证记录](verification.md)
 
+> **后续进展**　0.1.5 已完成下列三项重构，详见[重构回归](verification.md#重构回归)。下文保留评审时的观察和建议，行号对应 [0.1.4 源码快照](https://github.com/syjiangrui/osatamenu/tree/1785b0356b129d2fb78fd8639076cfca22eaa4ad)。
+
 **建议在接入内存和磁盘前做一次局部重构。** 先统一图表读数，再收拢采样配置的变更逻辑。这两处已经影响用户看到的数据。保留单进程、AppKit 宿主、串行采样和 Rust CPUI 绘图。第三项优化可以独立安排。
 
 ## 1. 柱高与悬停读数不一致 · 优先修复

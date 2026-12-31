@@ -1,6 +1,6 @@
 # OstataMenu 工程架构
 
-**0.1.4 已实现 CPU 和网速常驻监控。** Swift AppKit 持有菜单栏与系统弹窗，Swift 后台队列读取系统计数，Rust 静态库使用 CPUI 绘制面板。全程只有一个进程和一个系统事件循环。项目说明和测试记录均使用 Markdown。
+**0.1.5 支持 CPU 和网速常驻监控。** Swift AppKit 持有菜单栏与系统弹窗，Swift 后台队列读取系统计数，Rust 静态库使用 CPUI 绘制面板。全程只有一个进程和一个系统事件循环。项目说明和测试记录均使用 Markdown。
 
 [使用说明](../README.md) · [测试和已知限制](verification.md) · [前期技术选型](feasibility.md)
 
@@ -22,12 +22,12 @@
 
 ## 采样与数据契约
 
-后台 `DispatchSourceTimer` 读取同一轮 CPU 与网络计数，使用单调时钟计算间隔。每次先写入历史，再经 `AsyncStream(bufferingPolicy: .bufferingNewest(1))` 交付主线程。界面繁忙时只接收最新快照，历史仍保留中间采样。
+后台队列独占一个 `DispatchSourceTimer`、两组计数基线和一份历史。每轮读取 CPU 与网卡计数，以单调时钟计算间隔。`Monitor.record` 写入历史后，`Sampler` 通过 `AsyncStream(bufferingPolicy: .bufferingNewest(1))` 发布快照。主线程繁忙时只接收最新快照，历史仍保留中间采样。
 
-- `Sample` 保存时间、可选 CPU 负载和可选上下行速率。CPU 保持 0–1 比例，网速保持 byte/s。缺失值与实测为零分开处理。跨 C 接口时才用负值编码缺失。
-- `Snapshot` 附带当前接口名和采样代次。用户改选网卡、暂停或睡眠会递增代次，控制器丢弃旧代次的结果。
-- 历史数组上限为 301 份、最近 300 秒，取更严格的限制。两种时间范围共用同一份历史。图表按实际采样时长对落入同一列的读数加权平均。CPU 和网络分别处理缺测，缺测区间不参与平均。
-- 同一监控期间只改变窗口可见性时，重排现有计时器，不清空历史和基线。状态项仅在显示值变化时替换图片，使用固定宽度和等宽数字避免抖动。
+- `Sample` 保存时间、可选 CPU 负载和可选上下行速率。CPU 使用 0–1 比例，网速使用 B/s。采样层用 `nil` 表示缺测，菜单栏的整数负载和 C 接口的图表输入以负值标记缺测，界面将其与实测为零分开。
+- `Snapshot.interfaces` 是当前可选的网卡名称列表。用户选定的统计范围保存在 `SamplingPolicy.scope`。控制器每次提交策略时递增代次，只接收同一代次的快照。即使暂停，队列也能重新发布清除旧网络数据后的 CPU 历史。
+- 历史最多 301 份，且限于最近 300 秒。两个时间窗口共用历史。第 0 列位于最右侧，代表最新时间段。1 分钟图分为 60 列，5 分钟图分为 76 列。
+- 每个样本代表上次采样到本次采样之间的时间段。`bins` 按它与各列重叠的时长分别加权计算 CPU 和网速，缺测时长不进入分母。悬停时直接读取绘制该列的 `Column`，标记对齐列中心，标题显示时间范围。空列保持缺测，移出图表恢复最近一次采样值。
 
 ### CPU
 
@@ -55,9 +55,13 @@
 | 展开 | 自动模式每 1 秒 | 即时使用最近快照，后续采样或交互触发绘制。弹窗锚定到状态按钮 |
 | 手动 | 可固定 1、2、5 秒 | 适用于收起和展开两种状态 |
 | 低电量或严重发热 | 将最短间隔限制为 2 秒 | 不启用循环动画 |
-| 暂停或系统睡眠 | 取消定时器 | 暂停保留最后读数，睡眠关闭弹窗。唤醒不会覆盖手动暂停 |
+| 暂停或系统睡眠 | 将计时器停到 `.distantFuture` | 暂停保留最后读数，睡眠关闭弹窗。唤醒不会覆盖手动暂停 |
 
-`NSWorkspace` 的[睡眠](https://developer.apple.com/documentation/appkit/nsworkspace/willsleepnotification)与[唤醒](https://developer.apple.com/documentation/appkit/nsworkspace/didwakenotification)通知负责主要恢复路径。单调时间差超过计划周期的三倍时也会放弃差分。全局设置只保存显示组合、CPU 样式、接口名、周期、历史窗口。应用使用 [LSUIElement](https://developer.apple.com/documentation/bundleresources/information-property-list/lsuielement) 隐藏 Dock 图标，右键菜单保留退出入口。应用不自动注册登录项。
+控制器只提交 `SamplingPolicy`。`Sampler.configure` 在采样队列对比有效周期，重新提交相同策略只回传当前快照。改变刷新间隔、展开状态或节能策略时，按距离上次采样的实际时长计算下一次触发时间，复用同一个计时器。切换网卡由 `Monitor.select` 清除旧网络历史与基线，保留 CPU 样本和计数。
+
+`NSWorkspace` 的[睡眠](https://developer.apple.com/documentation/appkit/nsworkspace/willsleepnotification)与[唤醒](https://developer.apple.com/documentation/appkit/nsworkspace/didwakenotification)通知负责系统休眠。首次启动或从停采状态恢复时立即读取两组计数作为基线。时间差超过相邻两次计划周期中较长者的三倍时丢弃差分。这样，从 5 秒切换到 1 秒时，第一段有效的 5 秒数据仍可使用，之后按 1 秒周期判断。
+
+全局设置只保存显示组合、CPU 样式、接口名、周期、历史窗口。应用使用 [LSUIElement](https://developer.apple.com/documentation/bundleresources/information-property-list/lsuielement) 隐藏 Dock 图标，右键菜单保留退出入口。应用不自动注册登录项。
 
 ## 菜单栏与弹窗布局
 
@@ -74,7 +78,9 @@
 
 逐核柱图在 12 核设备上含边框宽 41 pt，与历史折线图等宽。柱间留 1 pt，核心数增加时减小柱宽，所有逻辑核心始终各有一个位置。新样本按 Mach 下标读取 `Load.cores`，不排序、不合并。缺测时沿用上一次的柱数，首次采样前由 `ProcessInfo.processorCount` 预留空间。逐核读数参与状态比较，整机平均值相同时，负载在核心之间迁移也会刷新图像。
 
-仅网速模式为 62 pt。样式变化时重新计算宽度，同一种样式下切换单位、暂停或等待采样均保持宽度。监控面板从 AppKit 的有效外观读取浅色或深色模式，通过 ABI 2 的 `OMInput.light` 传入 CPUI。图表和控件的命中区域由 Rust 统一维护。
+`StatusDisplay.drawsSameImage` 只比较当前模式和样式实际绘制的字段。仅 CPU 时网速变化不会重绘图片，仅网速时也忽略 CPU 的变化。提示与辅助功能摘要独立比较，仍可报告隐藏指标的最新值。暂停图标只依赖暂停状态和宽度。
+
+仅网速模式为 62 pt。样式变化时重新计算宽度，同一种样式下切换单位、暂停或等待采样均保持宽度。监控面板从 AppKit 的有效外观读取浅色或深色模式，通过 ABI 2 的 `OMInput.light` 传入 CPUI。图表和控件的命中区域由 Rust 统一维护。ABI 2 保留旧的 `interval` 槽位以保持布局兼容，宿主填入 1，绘图不再依赖刷新间隔。
 
 ## AppKit 与 CPUI 的边界
 
