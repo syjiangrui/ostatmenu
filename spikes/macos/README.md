@@ -1,5 +1,7 @@
 # 复测 AppKit 与 CPUI 的集成
 
+这是[可行性调研](../../docs/feasibility.md)使用的独立原型。[常驻应用的构建和测试](../../README.md#开发和验证)使用仓库根目录下的 `scripts/`。原型有自己的 Cargo 包、C 接口和固定画布。
+
 本程序一次运行后退出，不安装应用、登录项或后台服务。它用本机数据验证 [oStatMenu 设计](../../docs/architecture.md)中的关键接口。程序收集约 8 秒 CPU 样本，读取内存、磁盘和可选 GPU 字段，统计可读进程数量，再渲染两个倍率的 CPUI 图表。
 
 ## 运行
@@ -36,4 +38,4 @@
 | [src/lib.rs](src/lib.rs) | CPUI Context、Offscreen、柱图、环图和交互 |
 | [run.sh](run.sh) | 构建 release 静态库并链接 Swift 可执行文件 |
 
-验证程序专门使用固定 32 个样本、固定画布和同步启动采集，核心断言失败会终止测试。正式应用应遵循[工程设计](../../docs/architecture.md)，使用后台调度、动态尺寸、显式错误状态和可恢复的传感器。
+验证程序专门使用固定 32 个样本、固定画布和同步启动采集，核心断言失败会终止测试。正式应用的[弹窗宿主与绘图接口](../../docs/architecture.md#appkit-与-cpui-的边界)使用单独的 ABI，正式版的性能数据见[验证记录](../../docs/verification.md#资源占用的读法)。

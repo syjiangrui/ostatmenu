@@ -215,15 +215,16 @@ final class MonitorTests: XCTestCase {
             XCTAssertNil(bytes.withUnsafeBytes(SystemSensors.parseInterfaces))
         }
     }
-    func testSystemRead() throws {
+    func testSystemRead() async throws {
         let vm = try XCTUnwrap(SystemSensors.memory())
         XCTAssertEqual(vm.total, ProcessInfo.processInfo.physicalMemory)
         XCTAssertTrue((0...1).contains(vm.fraction))
-        let processes = SystemSensors.memoryProcesses()
+        let result = await ProcessScanner(cpu: false).read()
+        let processes = try XCTUnwrap(result)
         XCTAssertGreaterThan(processes.readable, 0)
         XCTAssertGreaterThanOrEqual(processes.total, processes.readable)
         XCTAssertEqual(processes.rows.count, min(5, processes.readable))
-        let footprints = processes.rows.map(\.bytes)
+        let footprints = processes.rows.map(\.value)
         XCTAssertEqual(footprints, footprints.sorted(by: >))
         XCTAssertGreaterThan(try XCTUnwrap(SystemSensors.cpu()).count, 0)
         let network = try XCTUnwrap(SystemSensors.network())

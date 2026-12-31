@@ -2,7 +2,7 @@ use super::*;
 use crate::Memory;
 
 const GIB: f64 = (1u64 << 30) as f64;
-fn capacity(bytes: u64) -> String {
+pub(super) fn capacity(bytes: u64) -> String {
     if bytes == 0 {
         return "0 B".into();
     }
@@ -34,7 +34,11 @@ impl Dashboard {
         let m = self.memory;
         card(p, top, top + 176., c);
         heading(p, top, IconName::Layers, "内存", c.purple, c);
-        let trailing = if self.detail { RIGHT } else { RIGHT - 17. };
+        let trailing = if self.page == Page::Memory {
+            RIGHT
+        } else {
+            RIGHT - 17.
+        };
         let caption = if m.total == 0 {
             "暂无读数".into()
         } else {
@@ -46,7 +50,7 @@ impl Dashboard {
         };
         let color = if hot { c.blue } else { c.sub };
         right(p, bold(12.), trailing, top + 11.5, &caption, color);
-        if !self.detail {
+        if self.page == Page::Overview {
             p.icon(
                 IconName::ChevronRight,
                 Rect::new(RIGHT - 13., top + 11.5, 16., 16.),
@@ -140,7 +144,7 @@ impl Dashboard {
         if let Some(&(end, last)) = points.last() {
             dot(p, end, last, 2.6, c.purple);
         }
-        let over = inspectable(self.hover.0, self.hover.1, true);
+        let over = inspectable(self.hover.0, self.hover.1, self.page);
         let selected = if over {
             let age = ((RIGHT - self.hover.0) / SPAN) as f64 * self.seconds as f64;
             closest(samples, age)
@@ -162,59 +166,6 @@ impl Dashboard {
             self.pending(p, MEMORY, "等待内存样本", c);
         }
         self.axis(p, 328., &caption, c);
-    }
-
-    pub(super) fn process_list(&self, p: &mut Painter<'_>, c: &Palette) {
-        card(p, 359., 570., c);
-        heading(p, 359., IconName::List, "进程占用", c.blue, c);
-        if self.process_total > 0 {
-            let coverage = format!("可读 {} / {}", self.readable, self.process_total);
-            right(p, font(11.), RIGHT, 372., &coverage, c.dim);
-        }
-        if self.processes.is_empty() {
-            let text = if self.paused {
-                "暂停采样"
-            } else if self.process_total < 0 {
-                "正在读取进程…"
-            } else {
-                "暂无可读进程"
-            };
-            center(p, font(12.), 184., 457., text, c.dim);
-            return;
-        }
-        let peak = self.processes[0].bytes.max(1) as f32;
-        for (i, proc) in self.processes.iter().enumerate() {
-            let y = 400. + 32.5 * i as f32;
-            if i != 0 {
-                p.line((LEFT, y - 6.5), (RIGHT, y - 6.5), 0.5, c.rule);
-            }
-            let len = proc
-                .name
-                .iter()
-                .position(|&b| b == 0)
-                .unwrap_or(proc.name.len());
-            let mut name = String::from_utf8_lossy(&proc.name[..len]).into_owned();
-            let f = font(12.);
-            if p.measure(f, &name) > 140. {
-                while p.measure(f, &name) > 128. {
-                    name.pop();
-                }
-                name.push('…');
-            }
-            p.text(f, (LEFT, y + 1.), &name, c.ink);
-            right(
-                p,
-                font(10.5),
-                212.,
-                y + 2.,
-                &format!("#{}", proc.pid),
-                c.dim,
-            );
-            let width = 48. * proc.bytes as f32 / peak;
-            p.rounded(Rect::new(222., y + 7., 48., 5.), 2.5, c.rule);
-            p.rounded(Rect::new(222., y + 7., width, 5.), 2.5, c.blue);
-            right(p, bold(12.), RIGHT, y + 1., &capacity(proc.bytes), c.ink);
-        }
     }
 }
 

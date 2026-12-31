@@ -1,8 +1,8 @@
-use crate::{Dashboard, HEIGHT, Memory, Point, Process, WIDTH, hit};
+use crate::{Core, Dashboard, HEIGHT, Memory, Point, Process, WIDTH, hit};
 use cpui::{Context, Offscreen, Theme};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-const ABI: u32 = 3;
+const ABI: u32 = 4;
 
 pub struct Panel {
     ctx: Context,
@@ -15,7 +15,7 @@ pub struct Panel {
 #[repr(C)]
 pub struct Input {
     points: *const Point,
-    cores: *const f64,
+    cores: *const Core,
     name: *const u8,
     processes: *const Process,
     memory: Memory,
@@ -27,7 +27,7 @@ pub struct Input {
     name_len: u32,
     seconds: u32,
     paused: u32,
-    detail: u32,
+    page: u32,
     light: u32,
     hover_x: f32,
     hover_y: f32,
@@ -122,7 +122,7 @@ pub unsafe extern "C" fn om_render(
         d.network.clear();
         d.network.push_str(name);
         d.memory = input.memory;
-        d.detail = input.detail != 0;
+        d.page = input.page.into();
         d.readable = input.readable;
         d.process_total = input.process_total;
         d.seconds = input.seconds;
@@ -151,8 +151,8 @@ pub unsafe extern "C" fn om_render(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn om_action(x: f32, y: f32, detail: u32) -> i32 {
-    hit(x, y, detail != 0) as i32
+pub extern "C" fn om_action(x: f32, y: f32, page: u32) -> i32 {
+    hit(x, y, page.into()) as i32
 }
 
 /// # Safety

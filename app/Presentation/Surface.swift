@@ -5,18 +5,19 @@ import PanelBridge
 
 @MainActor
 final class Surface: NSView {
+    enum Page: UInt32 { case overview, memory, cpu }
     static let size = NSSize(width: Int(OM_WIDTH), height: Int(OM_HEIGHT))
 
     var action: ((Int32) -> Void)?
     private var panel: OpaquePointer?
     private var screenScale = 0
     private var points = [OMPoint]()
-    private var cores = [Double]()
+    private var cores = [OMCore]()
     private var memory = OMMemory()
     private var processes = [OMProcess]()
     private(set) var processTotal: Int32 = -1
     private var readable: UInt32 = 0
-    private(set) var showingMemory = false
+    private(set) var page = Page.overview
     private var scope = ""
     private var duration = 60
     private var paused = false
@@ -59,7 +60,7 @@ final class Surface: NSView {
     func hide() {
         guard active else { return }
         active = false
-        setMemoryDetail(false)
+        setPage(.overview)
         pressed = 0
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.active else { return }
@@ -100,8 +101,8 @@ final class Surface: NSView {
         drawFrame()
     }
 
-    func setMemoryDetail(_ visible: Bool) {
-        showingMemory = visible
+    func setPage(_ page: Page) {
+        self.page = page
         pointer = NSPoint(x: -1, y: -1)
         processes.removeAll()
         processTotal = -1
@@ -109,12 +110,12 @@ final class Surface: NSView {
         if active { drawFrame() }
     }
 
-    func setProcesses(_ result: MemoryProcesses) {
+    func setProcesses(_ result: ProcessRanking) {
         readable = UInt32(result.readable)
         processTotal = Int32(result.total)
         processes = result.rows.map { process in
             var row = OMProcess()
-            row.bytes = process.bytes
+            row.value = process.value
             row.pid = process.pid
             withUnsafeMutableBytes(of: &row.name) { bytes in
                 bytes.copyBytes(from: process.name.utf8.prefix(bytes.count - 1))
@@ -144,7 +145,14 @@ final class Surface: NSView {
         } else {
             memory = OMMemory()
         }
-        cores = data.last?.cpu?.cores.map { $0 ?? -1 } ?? []
+        let loads = data.last?.cpu?.cores
+        let count = loads?.count ?? data.clocks.count
+        cores = (0..<count).map { index in
+            let clock = data.clocks.count == count ? data.clocks[index] : nil
+            return OMCore(
+                load: loads?[index] ?? -1, ghz: clock?.ghz ?? -1,
+                active_ticks: clock?.activeTicks ?? 0, kind: clock?.kind.rawValue ?? 0)
+        }
         drawFrame()
     }
 
@@ -166,7 +174,7 @@ final class Surface: NSView {
                             count: UInt32(history.count), core_count: UInt32(values.count),
                             interface_bytes: UInt32(scope.utf8.count),
                             window_seconds: UInt32(duration), paused: paused ? 1 : 0,
-                            detail: showingMemory ? 1 : 0,
+                            page: page.rawValue,
                             light: effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua ? 1 : 0,
                             hover_x: Float(pointer.x), hover_y: Float(pointer.y))
                         return om_render(panel, &input, &frame)
@@ -215,7 +223,7 @@ final class Surface: NSView {
     }
     private func point(_ e: NSEvent) -> NSPoint { convert(e.locationInWindow, from: nil) }
     private func hit(_ point: NSPoint) -> Int32 {
-        om_action(Float(point.x), Float(point.y), showingMemory ? 1 : 0)
+        om_action(Float(point.x), Float(point.y), page.rawValue)
     }
     override func mouseMoved(with event: NSEvent) {
         let p = point(event)
@@ -223,7 +231,7 @@ final class Surface: NSView {
         let previous = hit(pointer)
         let inspect = current == OM_INSPECT
         (inspect || current == OM_NONE ? NSCursor.arrow : NSCursor.pointingHand).set()
-        let update = current != previous || inspect
+        let update = current != previous || inspect || current == OM_CPU
         pointer = p
         if update { drawFrame() }
     }
@@ -247,11 +255,12 @@ final class Surface: NSView {
         switch event.charactersIgnoringModifiers {
         case "1": action?(Int32(OM_MINUTE))
         case "5": action?(Int32(OM_FIVE))
-        case "m": if !event.isARepeat { action?(Int32(OM_MEMORY)) }
+        case "m", "M": if !event.isARepeat { action?(Int32(OM_MEMORY)) }
+        case "c", "C": if !event.isARepeat { action?(Int32(OM_CPU)) }
         case " ": if !event.isARepeat { action?(Int32(OM_PAUSE)) }
         case "\u{1b}": cancelOperation(nil)
         default: super.keyDown(with: event)
         }
     }
-    override func cancelOperation(_ sender: Any?) { action?(showingMemory ? Int32(OM_MEMORY) : -1) }
+    override func cancelOperation(_ sender: Any?) { action?(page == .overview ? -1 : Int32(OM_BACK)) }
 }

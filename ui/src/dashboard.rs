@@ -1,8 +1,10 @@
+mod cpu;
 mod memory;
+mod processes;
 #[cfg(test)]
 mod tests;
 
-use super::{Action, Dashboard, Point, hit};
+use super::{Action, Dashboard, Page, Point, hit};
 use cpui::{
     Color, ColorStop, FillRule, Font, FontWeight, GradientShape, IconName, LineJoin, Painter, Path,
     Rect, StrokeStyle,
@@ -17,11 +19,11 @@ const CPU: (f32, f32) = (435., 482.);
 const CORES: (f32, f32) = (533., 563.);
 const MEMORY: (f32, f32) = (271., 321.);
 
-pub(super) fn inspectable(x: f32, y: f32, detail: bool) -> bool {
-    let bands: &[_] = if detail {
-        &[MEMORY]
-    } else {
-        &[NET, CPU, CORES]
+pub(super) fn inspectable(x: f32, y: f32, page: Page) -> bool {
+    let bands: &[_] = match page {
+        Page::Memory => &[MEMORY],
+        Page::Cpu => &[cpu::HISTORY, cpu::GROUPS],
+        Page::Overview => &[NET],
     };
     (LEFT..=RIGHT).contains(&x) && bands.iter().any(|&(t, b)| (t..=b).contains(&y))
 }
@@ -211,10 +213,10 @@ impl Dashboard {
         let c = Palette::new(self.light);
         p.rect(Rect::new(0., 0., w, h), c.canvas);
         p.opaque();
-        let over = hit(self.hover.0, self.hover.1, self.detail);
+        let over = hit(self.hover.0, self.hover.1, self.page);
         self.header(p, over, &c);
         let samples = &self.points[self.points.partition_point(|s| s.age > self.seconds as f64)..];
-        if self.detail {
+        if self.page == Page::Memory {
             self.memory_card(p, 48., false, &c);
             self.memory_history(p, samples, &c);
             self.process_list(p, &c);
@@ -222,19 +224,21 @@ impl Dashboard {
             let mut storage = [Column::default(); 76];
             let cols = &mut storage[..if self.seconds == 60 { 60 } else { 76 }];
             bins(samples, self.seconds, cols);
-            self.traffic(p, samples, cols, &c);
-            self.memory_card(p, 210., over == Action::Memory, &c);
-            self.cpu(p, samples, cols, &c);
+            if self.page == Page::Cpu {
+                self.cpu_history(p, samples, cols, &c);
+                self.core_groups(p, &c);
+                self.process_list(p, &c);
+            } else {
+                self.traffic(p, samples, cols, &c);
+                self.memory_card(p, 210., over == Action::Memory, &c);
+                self.cpu_overview(p, samples, cols, &c);
+            }
         }
     }
 
     fn header(&self, p: &mut Painter<'_>, over: Action, c: &Palette) {
-        if self.detail {
-            let color = if over == Action::Memory {
-                c.ink
-            } else {
-                c.blue
-            };
+        if self.page != Page::Overview {
+            let color = if over == Action::Back { c.ink } else { c.blue };
             p.icon(IconName::ChevronLeft, Rect::new(11., 14., 20., 20.), color);
             p.text(bold(13.), (33., 15.5), "返回总览", color);
         } else {
@@ -350,7 +354,7 @@ impl Dashboard {
             None => samples.last().map(|s| (s.up, s.down)),
         }
         .unwrap_or((-1., -1.));
-        let interface_color = if hit(self.hover.0, self.hover.1, false) == Action::Interfaces {
+        let interface_color = if hit(self.hover.0, self.hover.1, self.page) == Action::Interfaces {
             c.blue
         } else {
             c.sub
@@ -421,104 +425,5 @@ impl Dashboard {
             self.pending(p, NET, "等待网络样本", c);
         }
         self.axis(p, 178., &caption, c);
-    }
-
-    fn cpu(&self, p: &mut Painter<'_>, samples: &[Point], cols: &[Column], c: &Palette) {
-        card(p, 394., 570., c);
-        heading(p, 394., IconName::Cpu, "CPU", c.blue, c);
-        let hover = self.hovered(cols, CPU);
-        let (user, system) = match &hover {
-            Some(h) => {
-                p.text(font(11.), (86., 407.), &h.range, c.dim);
-                h.column.cpu.values()
-            }
-            None => samples.last().map(|s| (s.user, s.system)),
-        }
-        .unwrap_or((-1., -1.));
-        let total = (user + system).min(1.);
-        right(p, bold(21.), RIGHT, 398.5, &pct(total), c.ink);
-        grid(p, CPU, c);
-        let step = SPAN / cols.len() as f32;
-        let height = CPU.1 - CPU.0;
-        for (i, col) in cols.iter().enumerate() {
-            let Some((u, s)) = col.cpu.values() else {
-                continue;
-            };
-            let x = RIGHT - step * (i + 1) as f32 + 0.5;
-            let uh = height * u as f32;
-            let sh = height * s as f32;
-            p.rect(Rect::new(x, CPU.1 - uh, step - 1., uh), c.blue);
-            p.rect(Rect::new(x, CPU.1 - uh - sh, step - 1., sh), c.purple);
-        }
-        if let Some(h) = hover {
-            p.line((h.center, CPU.0), (h.center, CPU.1), 1., c.ink);
-        }
-        if !cols.iter().any(|col| col.cpu.seconds > 0.) {
-            self.pending(p, CPU, "等待 CPU 样本", c);
-        }
-        for (x, label, value, color) in [
-            (LEFT, "用户", user, c.blue),
-            (139., "系统", system, c.purple),
-            (254., "空闲", 1. - total, c.dim),
-        ] {
-            dot(p, x + 3.5, 498., 3.25, color);
-            p.text(font(11.5), (x + 12., 490.5), label, c.sub);
-            p.text(bold(11.5), (x + 42., 490.5), pct(value), c.ink);
-        }
-        p.line((LEFT, 513.), (RIGHT, 513.), 0.75, c.edge);
-        p.text(font(11.5), (LEFT, 520.), "逻辑核心", c.sub);
-        let n = self.cores.len();
-        if n == 0 {
-            right(p, font(11.5), RIGHT, 520., "—", c.dim);
-            return;
-        }
-        let step = SPAN / n as f32;
-        let hot =
-            (LEFT..=RIGHT).contains(&self.hover.0) && (CORES.0..=CORES.1).contains(&self.hover.1);
-        let idx = (((self.hover.0 - LEFT) / step) as usize).min(n - 1);
-        let caption = if hot {
-            format!("核心 {}    {}", idx + 1, pct(self.cores[idx]))
-        } else {
-            format!("{n} 核")
-        };
-        right(
-            p,
-            font(11.5),
-            RIGHT,
-            520.,
-            &caption,
-            if hot { c.ink } else { c.dim },
-        );
-        for (i, &v) in self.cores.iter().enumerate() {
-            let x = LEFT + (i as f32 + 0.5) * step;
-            let color = if hot && idx == i {
-                c.ink
-            } else if v > 0.8 {
-                c.purple
-            } else {
-                c.blue
-            };
-            if step >= 16. {
-                let r = (step * 0.36).min(10.);
-                p.circle((x, 550.), r, 2.8, c.track);
-                if v > 0. {
-                    let mut arc = Path::new();
-                    arc.arc(
-                        (x, 550.),
-                        r,
-                        -FRAC_PI_2,
-                        -FRAC_PI_2 + TAU * v.min(1.) as f32,
-                    );
-                    p.stroke_path(&arc, StrokeStyle::new(2.8), color);
-                }
-            } else {
-                let w = (step - 1.).max(0.5);
-                p.rect(Rect::new(x - w / 2., 540., w, 20.), c.track);
-                if v > 0. {
-                    let h = 20. * v as f32;
-                    p.rect(Rect::new(x - w / 2., 560. - h, w, h), color);
-                }
-            }
-        }
     }
 }

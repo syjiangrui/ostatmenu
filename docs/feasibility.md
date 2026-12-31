@@ -1,6 +1,8 @@
 # 用 CPUI 做 macOS 菜单栏资源监控是否可行
 
-**阶段 0 的关键验证已通过。** [当前常驻版](../README.md)已经支持 CPU、网速、内存和可读进程的内存排行，具体实现见[工程架构](architecture.md)。以下保留早期验证结果。在这台 Mac 上，普通用户进程已经能读取 CPU、内存和磁盘，生成 CPUI 图表，再用菜单栏按钮打开原生弹窗。完整复刻参考图里的所有传感器读数还缺少可靠数据源。对个人自用版，建议先实现一个常驻入口，点击后看总览，再切换到单项详情。
+**阶段 0 原型验证已完成。** 当时用普通用户权限读取 CPU、内存和磁盘，生成 CPUI 图表并打开原生菜单栏弹窗。本文保留当时的数据、限制和选型建议。
+
+> **后续实现**　[常驻版](../README.md)已支持网速、CPU、内存、逐核类型和可读进程排行。早期 `powermetrics` 探针在普通权限下受限。后续通过 IOReport 验证了 CPU 活跃均频估算，详见[频率采样](architecture.md#核心类型和频率)和[本机验证](verification.md#cpu-详情)。磁盘和 GPU 仍停留在原型阶段。
 
 2026-12-30 · 本机验证 · [工程设计](architecture.md) · [复测方法](../spikes/macos/README.md)
 
@@ -8,9 +10,9 @@
 
 上图是 CPUI 输出的 **360 × 354 点内容区**。它使用约 8 秒的真实样本，展示一次采集结果。菜单栏、弹窗边框与箭头由 AppKit 提供，未包含在这张图中。
 
-## 参考图里哪些信息可以做
+## 阶段 0 的可行性判断
 
-| 信息 | 证据与限制 | 首版处理 |
+| 信息 | 原型证据与限制 | 当时的首版建议 |
 | --- | --- | --- |
 | CPU 总占用、用户态和系统态 | 实测成功。Mach 返回每个逻辑核的四类累计 tick。[XNU 定义](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/mach/processor_info.h) | 首次先取基线，之后画堆叠历史。总占用归一到 0–100% |
 | 逐核环图与分组 | 实测 12 个逻辑核。本机有 Super × 2、Performance × 4、Efficiency × 6 三档。[Apple 的性能级查询](https://developer.apple.com/documentation/kernel/1387446-sysctlbyname/determining_system_capabilities)能查数量，无法单凭数量推导各 Mach 下标的归属 | 按逻辑核编号画环，另列拓扑。未证实映射时不把某一核标为 P 核或 E 核 |
@@ -19,7 +21,7 @@
 | 进程排行 | [留档测试](../spikes/macos/baseline.txt)枚举到 729 个 PID，441 个可读，288 个被拒。苹果在 [libproc.h](https://github.com/apple-oss-distributions/xnu/blob/main/libsyscall/wrappers/libproc/libproc.h) 标明接口属于私有接口，[内核实现](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/proc_info.c)有权限检查 | 自用版可选，只列可读进程并说明覆盖范围。先做 CPU 和内存，磁盘排行等独立核对后再加 |
 | GPU 利用率 | 本机通过 IOKit 从 `IOAccelerator → PerformanceStatistics → Device Utilization %` 读到 0–100 范围的数值。该驱动字段缺少跨机器、跨版本保证，读数准确度仍待校准 | 可选实验卡片。发现有效字段才出现，异常时单独停用。保留 CPU 面板 |
 | GPU 显存、全系统 FPS | [Metal 计数器](https://developer.apple.com/documentation/metal/gpu-counters-and-counter-sample-buffers)适用于具体工作负载的采样。单个应用的分配量、屏幕刷新率均不能代表整机 GPU 内存占用或系统 FPS | 暂缓，不填推测值 |
-| CPU / GPU 温度、实时 GHz、功耗和风扇 | 本机普通权限调用 `powermetrics` 被拒，未找到本机已验证的免提权读数路径。[thermalState](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.property)只说明系统热状态 | 可显示系统热状态文字。摄氏度、实时频率和瓦数暂缓，不随应用安装高权限服务 |
+| CPU / GPU 温度、实时 GHz、功耗和风扇 | 本机普通权限调用 `powermetrics` 被拒，原型阶段未验证其他读取路径。[thermalState](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.property)只说明系统热状态 | 可显示系统热状态文字。摄氏度、实时频率和瓦数暂缓，不随应用安装高权限服务 |
 | 天气 | 属于独立联网功能。[WeatherKit](https://developer.apple.com/weatherkit/) 涉及开发者会员、天气数据服务和来源标注 | 资源监控首版保持离线。后续若需要天气，可先支持手动城市，单独决策数据源 |
 
 ## CPUI 适合负责哪一层
@@ -48,6 +50,6 @@
 
 性能数字来自一次 release 运行，每个倍率预热后轮转样本 200 次，取第 100 和第 190 个有序值。测试未计入采样、首次加载字体、显示合成、屏幕刷新等待或连续常驻能耗。[验证源码](../spikes/macos/Host.swift)可复测。不同负载下进程数量、读数和耗时都会变化。
 
-## 进入常驻开发的条件
+## 原型阶段的验收目标
 
 主路径已经通过可行性验证。当时的首版目标为 **CPU 菜单栏数字 → 实时历史图 → 关闭弹窗仍采样但停止绘制**。通过[验收条件](architecture.md#验收与实施顺序)后再扩展其他面板。若待机功耗超预算，先检查隐藏重绘、定时器唤醒和进程遍历，再决定是否优化像素复制。

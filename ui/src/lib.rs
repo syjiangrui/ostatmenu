@@ -32,21 +32,48 @@ struct Memory {
 #[derive(Clone, Copy)]
 #[repr(C)]
 struct Process {
-    bytes: u64,
+    value: f64,
     pid: i32,
     name: [u8; 128],
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct Core {
+    load: f64,
+    ghz: f64,
+    active_ticks: u64,
+    kind: u32,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Overview,
+    Memory,
+    Cpu,
+}
+
+impl From<u32> for Page {
+    fn from(raw: u32) -> Self {
+        match raw {
+            1 => Self::Memory,
+            2 => Self::Cpu,
+            _ => Self::Overview,
+        }
+    }
 }
 
 #[derive(Default)]
 struct Dashboard {
     points: Vec<Point>,
-    cores: Vec<f64>,
+    cores: Vec<Core>,
     network: String,
     memory: Memory,
     processes: Vec<Process>,
     readable: u32,
     process_total: i32,
-    detail: bool,
+    page: Page,
     seconds: u32,
     paused: bool,
     light: bool,
@@ -72,12 +99,14 @@ enum Action {
     Pause,
     Inspect,
     Memory,
+    Cpu,
+    Back,
 }
 
-fn hit(x: f32, y: f32, detail: bool) -> Action {
+fn hit(x: f32, y: f32, page: Page) -> Action {
     if (7.0..41.0).contains(&y) {
         return match x {
-            10.0..125.0 if detail => Action::Memory,
+            10.0..125.0 if page != Page::Overview => Action::Back,
             125.0..192.0 => Action::Pause,
             198.0..258.0 => Action::Minute,
             258.0..318.0 => Action::Five,
@@ -85,13 +114,16 @@ fn hit(x: f32, y: f32, detail: bool) -> Action {
             _ => Action::None,
         };
     }
-    if !detail && (185.0..358.0).contains(&x) && (48.0..82.0).contains(&y) {
+    if page == Page::Overview && (185.0..358.0).contains(&x) && (48.0..82.0).contains(&y) {
         return Action::Interfaces;
     }
-    if !detail && (10.0..358.0).contains(&x) && (210.0..386.0).contains(&y) {
+    if page == Page::Overview && (10.0..358.0).contains(&x) && (210.0..386.0).contains(&y) {
         return Action::Memory;
     }
-    if dashboard::inspectable(x, y, detail) {
+    if page == Page::Overview && (10.0..358.0).contains(&x) && (394.0..570.0).contains(&y) {
+        return Action::Cpu;
+    }
+    if dashboard::inspectable(x, y, page) {
         return Action::Inspect;
     }
     Action::None

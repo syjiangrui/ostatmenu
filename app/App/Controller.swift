@@ -101,23 +101,24 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applyPolicy() {
         generation += 1
-        sampler.configure(policy, generation: generation)
+        sampler.configure(policy, generation: generation, cpuDetail: surface.page == .cpu)
         updateProcessMonitoring()
     }
 
     private func updateProcessMonitoring() {
-        guard surface.showingMemory, policy.interval != nil else {
+        guard surface.page != .overview, policy.interval != nil else {
             processTask?.cancel()
             processTask = nil
             return
         }
         guard processTask == nil else { return }
-        processTask = Task { [weak self] in
+        let scanner = ProcessScanner(cpu: surface.page == .cpu)
+        processTask = Task(priority: .utility) { [weak self] in
             while !Task.isCancelled {
-                let list = await Task.detached(priority: .utility) { SystemSensors.memoryProcesses() }.value
+                let list = await scanner.read()
                 guard !Task.isCancelled else { return }
-                self?.surface.setProcesses(list)
-                try? await Task.sleep(for: .seconds(5))
+                if let list { self?.surface.setProcesses(list) }
+                try? await Task.sleep(for: .seconds(list == nil ? 1 : 5))
             }
         }
     }
@@ -238,15 +239,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         applyPolicy()
     }
 
+    private func navigate(to target: Surface.Page) {
+        processTask?.cancel()
+        processTask = nil
+        surface.setPage(target == surface.page ? .overview : target)
+        applyPolicy()
+    }
+
     func performPanelAction(_ value: Int32) {
         switch Int(value) {
         case OM_MINUTE, OM_FIVE:
             seconds = Int(value) == OM_MINUTE ? 60 : 300
             save()
             update()
-        case OM_MEMORY:
-            surface.setMemoryDetail(!surface.showingMemory)
-            updateProcessMonitoring()
+        case OM_MEMORY: navigate(to: .memory)
+        case OM_CPU: navigate(to: .cpu)
+        case OM_BACK: navigate(to: .overview)
         case OM_PAUSE: togglePause()
         case OM_MENU: menu().popUp(positioning: nil, at: NSPoint(x: 211, y: 42), in: surface)
         case OM_INTERFACES: interfaces().popUp(positioning: nil, at: NSPoint(x: 171, y: 79), in: surface)

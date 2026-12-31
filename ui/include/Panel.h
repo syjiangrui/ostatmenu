@@ -2,7 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define OM_ABI 3
+#define OM_ABI 4
 #define OM_WIDTH 368
 #define OM_HEIGHT 580
 
@@ -21,20 +21,26 @@ typedef struct {
 } OMMemory;
 
 typedef struct {
-    uint64_t bytes;
+    double value; // Memory bytes or % of one logical CPU.
     int32_t pid;
     uint8_t name[128];
 } OMProcess;
 
 typedef struct {
+    double load, ghz; // Negative means missing, zero GHz means idle.
+    uint64_t active_ticks;
+    uint32_t kind; // Unknown, efficiency, performance, super.
+} OMCore;
+
+typedef struct {
     const OMPoint *points;
-    const double *cores;
+    const OMCore *cores;
     const char *interface_name;
     const OMProcess *processes;
     OMMemory memory;
     uint32_t process_count, readable;
     int32_t process_total; // -1 while the detail view is loading.
-    uint32_t count, core_count, interface_bytes, window_seconds, paused, detail, light;
+    uint32_t count, core_count, interface_bytes, window_seconds, paused, page, light;
     float hover_x, hover_y;
 } OMInput;
 
@@ -48,5 +54,5 @@ void om_destroy(OMPanel *panel);
 // Main thread only. Inputs are borrowed during the call. Copy returned BGRA pixels before the next call.
 int32_t om_render(OMPanel *panel, const OMInput *input, OMFrame *frame);
 // Hit-test in the same logical coordinates as the CPUI canvas.
-enum { OM_NONE, OM_MINUTE, OM_FIVE, OM_MENU, OM_INTERFACES, OM_PAUSE, OM_INSPECT, OM_MEMORY };
-int32_t om_action(float x, float y, uint32_t detail);
+enum { OM_NONE, OM_MINUTE, OM_FIVE, OM_MENU, OM_INTERFACES, OM_PAUSE, OM_INSPECT, OM_MEMORY, OM_CPU, OM_BACK };
+int32_t om_action(float x, float y, uint32_t page);

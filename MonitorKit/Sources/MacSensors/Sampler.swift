@@ -11,6 +11,8 @@ public final class Sampler: @unchecked Sendable {
     private var generation = 0
     private var interfaces = [String]()
     private var monitor = Monitor()
+    private var frequencyReader: CPUFrequencyReader?
+    private var clocks: [CoreClock]?
 
     public init() {
         (snapshots, sink) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -19,12 +21,22 @@ public final class Sampler: @unchecked Sendable {
         timer.activate()
     }
 
-    public func configure(_ policy: SamplingPolicy, generation: Int) {
+    public func configure(_ policy: SamplingPolicy, generation: Int, cpuDetail: Bool = false) {
         queue.async { [self] in
             self.generation = generation
             monitor.select(policy.scope)
             let previous = period
             period = policy.interval
+            if !cpuDetail {
+                frequencyReader = nil
+                clocks = nil
+            } else if period == nil {
+                frequencyReader = nil
+                if clocks == nil { clocks = CPUFrequencyReader.baseline }
+            } else if clocks == nil || previous == nil {
+                clocks = CPUFrequencyReader.baseline
+                frequencyReader = CPUFrequencyReader()
+            }
             if previous == nil, period != nil {
                 monitor.reset()
                 sample()
@@ -53,12 +65,18 @@ public final class Sampler: @unchecked Sendable {
         monitor.record(
             time: SystemSensors.time, cpu: cpu, network: network, memory: SystemSensors.memory(),
             interval: period)
+        if let frequencyReader {
+            let readings = frequencyReader.read()
+            clocks = monitor.history.last?.startsSegment == true ? CPUFrequencyReader.baseline : readings
+        }
         interfaces = network?.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending } ?? []
         publish()
     }
 
     private func publish() {
-        sink.yield(Snapshot(history: monitor.history, interfaces: interfaces, generation: generation))
+        sink.yield(
+            Snapshot(
+                history: monitor.history, interfaces: interfaces, generation: generation, clocks: clocks ?? []))
     }
 
     deinit {

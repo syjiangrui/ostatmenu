@@ -97,11 +97,15 @@ public struct Sample: Equatable, Sendable {
 public struct Snapshot: Sendable {
     public let history: [Sample]
     public let interfaces: [String]
+    public let clocks: [CoreClock]
     public let generation: Int
     public var last: Sample? { history.last }
-    public init(history: [Sample] = [], interfaces: [String] = [], generation: Int = 0) {
+    public init(
+        history: [Sample] = [], interfaces: [String] = [], generation: Int = 0, clocks: [CoreClock] = []
+    ) {
         self.history = history
         self.interfaces = interfaces
+        self.clocks = clocks
         self.generation = generation
     }
 }

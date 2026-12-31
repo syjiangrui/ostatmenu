@@ -11,7 +11,7 @@ final class MemoryDetailTests: XCTestCase {
         let panel = Surface()
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.show(scale: 2)
-        panel.setMemoryDetail(true)
+        panel.setPage(.memory)
         let levels: [UInt32] = [
             76, 79, 77, 78, 75, 84, 86, 91, 92, 93, 92, 99, 100, 99, 101,
             100, 93, 91, 83, 85, 83, 85, 91, 91, 90, 94, 96, 89, 90, 91, 92,
@@ -26,13 +26,13 @@ final class MemoryDetailTests: XCTestCase {
         panel.present(Snapshot(history: history), seconds: 60, scope: "", paused: false, summary: "")
         let loading = try XCTUnwrap(panel.image)
         panel.setProcesses(
-            MemoryProcesses(
+            ProcessRanking(
                 rows: [
-                    .init(pid: 613, name: "Xcode", bytes: 3200 << 20),
-                    .init(pid: 9712, name: "Safari", bytes: 2320 << 20),
-                    .init(pid: 317, name: "WindowServer", bytes: 1480 << 20),
-                    .init(pid: 1543, name: "预览", bytes: 823 << 20),
-                    .init(pid: 932, name: "Terminal", bytes: 486 << 20),
+                    .init(pid: 613, name: "Xcode", value: Double(3200 << 20)),
+                    .init(pid: 9712, name: "Safari", value: Double(2320 << 20)),
+                    .init(pid: 317, name: "WindowServer", value: Double(1480 << 20)),
+                    .init(pid: 1543, name: "预览", value: Double(823 << 20)),
+                    .init(pid: 932, name: "Terminal", value: Double(486 << 20)),
                 ], readable: 428, total: 706))
         let image = try XCTUnwrap(panel.image)
         XCTAssertFalse(loading === image)
@@ -44,7 +44,7 @@ final class MemoryDetailTests: XCTestCase {
             try png.write(to: URL(fileURLWithPath: path).appendingPathComponent("memory-detail.png"))
         }
         panel.hide()
-        XCTAssertFalse(panel.showingMemory)
+        XCTAssertEqual(panel.page, .overview)
         XCTAssertEqual(panel.processTotal, -1)
     }
 }

@@ -112,24 +112,66 @@ extension Controller {
             }
         }
         click(85, 300)
-        check(surface.showingMemory, "memory details")
+        check(surface.page == .memory, "memory details")
         await sleep(0.55)
         check(surface.processTotal >= 0 && surface.image != nil, "process ranking delivered")
         click(289, 24)
         check(seconds == 300, "five minute memory history")
         surface.cancelOperation(nil)
         check(
-            !surface.showingMemory && popover.isShown && surface.processTotal == -1, "memory back and cleanup")
+            surface.page == .overview && popover.isShown && surface.processTotal == -1,
+            "memory back and cleanup")
         click(85, 300)
         click(55, 24)
         await sleep(0.1)
-        check(!surface.showingMemory && surface.processTotal == -1, "ignore late process results")
+        check(surface.page == .overview && surface.processTotal == -1, "ignore late process results")
         click(227, 24)
         click(289, 24)
         check(seconds == 300, "five minute click")
         write(surface.image, "five.png")
         click(227, 24)
         check(seconds == 60, "one minute click")
+        check(latest.clocks.isEmpty, "no clock sampling in overview")
+        click(90, 450)
+        check(surface.page == .cpu, "CPU details from history")
+        await sleep(2.3)
+        check(surface.processTotal >= 0 && surface.image != nil, "CPU process ranking delivered")
+        let clocks = latest.clocks
+        let valid = clocks.compactMap(\.ghz)
+        emit(
+            "CPU details: \(valid.count) clock readings, \(clocks.filter { $0.kind != .unknown }.count) typed cores"
+        )
+        if CommandLine.arguments.contains("--require-frequency") {
+            check(
+                valid.count == latest.last?.cpu?.cores.count && valid.contains { $0 > 0 }, "CPU clock readings")
+            check(clocks.allSatisfy { $0.kind != .unknown }, "CPU core types")
+        }
+        let beforeHover = surface.image
+        if let event = NSEvent.mouseEvent(
+            with: .mouseMoved,
+            location: surface.convert(NSPoint(x: 102, y: 242), to: nil), modifierFlags: [], timestamp: 0,
+            windowNumber: surface.window?.windowNumber ?? 0, context: nil, eventNumber: 2, clickCount: 0,
+            pressure: 0)
+        {
+            surface.mouseMoved(with: event)
+            check(surface.image !== beforeHover, "CPU core hover")
+        }
+        click(289, 24)
+        check(seconds == 300 && surface.page == .cpu, "CPU five minute history")
+        click(144, 24)
+        await sleep(0.15)
+        let pausedClocks = latest.clocks
+        await sleep(1.1)
+        check(policy.paused && latest.clocks == pausedClocks, "frozen CPU frequencies")
+        click(144, 24)
+        await sleep(0.18)
+        check(latest.clocks.allSatisfy { $0.ghz == nil }, "frequency re-baseline")
+        surface.cancelOperation(nil)
+        await sleep(0.16)
+        check(
+            surface.page == .overview && surface.processTotal == -1 && latest.clocks.isEmpty,
+            "CPU detail cleanup")
+        click(227, 24)
         click(144, 24)
         check(policy.paused, "pause")
         let frozen = latest.last
@@ -233,7 +275,7 @@ extension Controller {
             check(false, "missing interval menu")
         }
         emit(
-            "PASS 100 popover cycles in \(String(format:"%.2f",dt))s, live refresh, memory details, 3 memory styles, 4 CPU styles, light/dark, 1x/2x, 1min/5min, pause, simulated sleep/wake, hidden rendering"
+            "PASS 100 popover cycles in \(String(format:"%.2f",dt))s, live refresh, CPU and memory details, 3 memory styles, 4 CPU styles, light/dark, 1x/2x, 1min/5min, pause, simulated sleep/wake, hidden rendering"
         )
         NSApp.terminate(nil)
     }

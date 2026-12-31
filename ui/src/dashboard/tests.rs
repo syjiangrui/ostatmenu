@@ -100,20 +100,25 @@ fn rate_units_round_cleanly() {
 }
 #[test]
 fn controls_and_graphs_do_not_overlap() {
-    assert!(hit(285., 23., false) == Action::Five);
-    assert!(hit(233., 23., true) == Action::Minute);
-    assert!(hit(149., 23., false) == Action::Pause);
-    assert!(hit(341., 23., true) == Action::Menu);
-    assert!(hit(258., 65., false) == Action::Interfaces);
-    assert!(hit(258., 65., true) == Action::None);
-    assert!(hit(70., 300., false) == Action::Memory);
-    assert!(hit(70., 300., true) == Action::Inspect);
-    assert!(hit(54., 22., true) == Action::Memory);
-    for y in [121., 451., 550.] {
-        assert!(hit(259., y, false) == Action::Inspect);
+    assert!(hit(285., 23., Page::Overview) == Action::Five);
+    assert!(hit(233., 23., Page::Memory) == Action::Minute);
+    assert!(hit(149., 23., Page::Overview) == Action::Pause);
+    assert!(hit(341., 23., Page::Memory) == Action::Menu);
+    assert!(hit(258., 65., Page::Overview) == Action::Interfaces);
+    assert!(hit(258., 65., Page::Memory) == Action::None);
+    assert!(hit(70., 300., Page::Overview) == Action::Memory);
+    assert!(hit(70., 300., Page::Memory) == Action::Inspect);
+    assert!(hit(54., 22., Page::Memory) == Action::Back);
+    assert!(hit(259., 121., Page::Overview) == Action::Inspect);
+    assert!(hit(54., 22., Page::Cpu) == Action::Back);
+    for y in [100., 244., 312.] {
+        assert!(hit(259., y, Page::Cpu) == Action::Inspect);
     }
-    for y in [90., 187., 204., 410., 512.] {
-        assert!(hit(259., y, false) == Action::None);
+    for y in [410., 451., 512., 550.] {
+        assert!(hit(259., y, Page::Overview) == Action::Cpu);
+    }
+    for y in [90., 187., 204.] {
+        assert!(hit(259., y, Page::Overview) == Action::None);
     }
 }
 #[test]
