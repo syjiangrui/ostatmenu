@@ -1,0 +1,112 @@
+# OstataMenu 工程架构
+
+**0.1.4 已实现 CPU 和网速常驻监控。** Swift AppKit 持有菜单栏与系统弹窗，Swift 后台队列读取系统计数，Rust 静态库使用 CPUI 绘制面板。全程只有一个进程和一个系统事件循环。项目说明和测试记录均使用 Markdown。
+
+[使用说明](../README.md) · [测试和已知限制](verification.md) · [前期技术选型](feasibility.md)
+
+![从 macOS 系统计数到 CPUI 弹窗的数据流](assets/architecture.svg)
+
+## 代码入口
+
+| 模块 | 负责什么 |
+| --- | --- |
+| [Package.swift](../Package.swift) | SwiftPM 构建三个 Swift 运行模块并链接 Rust 静态库。macOS 部署目标 13.0 |
+| [MonitorCore](../MonitorKit/Sources/MonitorCore/Samples.swift) | 纯值类型，处理 CPU 权重、网卡差分、历史上限与采样策略。没有 UI 依赖 |
+| [MacSensors](../MonitorKit/Sources/MacSensors/SystemSensors.swift) | 封装 Mach、Darwin 和 SystemConfiguration，读取原始值，不做格式化 |
+| [Sampler](../MonitorKit/Sources/MacSensors/Sampler.swift) | 单一串行队列拥有计时器、两组基线和历史。发布不可变快照 |
+| [Controller](../app/App/Controller.swift) | 运行在主线程，管理系统事件、能源策略、暂停、屏幕和弹窗生命周期 |
+| [MenuBar](../app/MenuBar/Menus.swift) | 管理原生操作菜单和[菜单栏模板图](../app/MenuBar/StatusDisplay.swift)。按钮宽度由显示组合与 CPU 样式决定 |
+| [Surface](../app/Presentation/Surface.swift) | 在翻转坐标的 NSView 里接收事件，准备跨语言输入，将像素交给 CALayer |
+| [Rust UI](../ui/src/dashboard.rs) | CPUI 0.4.3 绘制双向网速柱图、CPU 堆叠柱和逐核环图。[FFI 模块](../ui/src/ffi.rs)集中处理外部指针 |
+| [构建脚本](../scripts/build.sh) | 通过 Cargo、SwiftPM、iconutil 和本地临时签名生成独立应用包，附带 CPUI 许可证与 NOTICE |
+
+## 采样与数据契约
+
+后台 `DispatchSourceTimer` 读取同一轮 CPU 与网络计数，使用单调时钟计算间隔。每次先写入历史，再经 `AsyncStream(bufferingPolicy: .bufferingNewest(1))` 交付主线程。界面繁忙时只接收最新快照，历史仍保留中间采样。
+
+- `Sample` 保存时间、可选 CPU 负载和可选上下行速率。CPU 保持 0–1 比例，网速保持 byte/s。缺失值与实测为零分开处理。跨 C 接口时才用负值编码缺失。
+- `Snapshot` 附带当前接口名和采样代次。用户改选网卡、暂停或睡眠会递增代次，控制器丢弃旧代次的结果。
+- 历史数组上限为 301 份、最近 300 秒，取更严格的限制。两种时间范围共用同一份历史。图表按实际采样时长对落入同一列的读数加权平均。CPU 和网络分别处理缺测，缺测区间不参与平均。
+- 同一监控期间只改变窗口可见性时，重排现有计时器，不清空历史和基线。状态项仅在显示值变化时替换图片，使用固定宽度和等宽数字避免抖动。
+
+### CPU
+
+从 `host_processor_info(PROCESSOR_CPU_LOAD_INFO)` 复制每个逻辑核的用户、系统、空闲和 nice 累计 tick。函数返回后释放 Mach 数组与 host port。用户态包括 nice。整机使用率按所有核的忙碌 tick 增量之和除以总 tick 增量之和计算，逐核使用各自的分母。
+
+拓扑变化、计数倒退和分母为零时不发布虚假读数。逻辑核心按系统下标排列，指针移到环上可看百分数。无法根据硬件档位数量推断每个 Mach 下标的核心类型，因此本版保留逻辑编号。
+
+### 网速
+
+使用 `sysctl(CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0)`，从 [if_msghdr2](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/net/if.h) 读取 [if_data64](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/net/if_var.h) 的接收与发送累计字节。解析时检查长度、边界和对齐，接口列表增长时允许再取一次。系统查询失败只影响网络。无需网络请求、抓包或额外权限。
+
+| 条件 | 行为 |
+| --- | --- |
+| 自动汇总 | 只统计 UP、RUNNING 且名字符合 `en[0-9]+` 的接口，避免同时累加物理网卡、网桥和隧道。该规则是本机适用的命名筛选，不能识别所有第三方虚拟网卡 |
+| 指定接口 | 只统计所选 BSD 名称，可指定 `en*`、`utun*`、`ppp*`。接口暂时消失时显示未连接，不偷偷改到另一块网卡 |
+| 正常差分 | 每个接口核对名称和索引，分别算接收、发送的 UInt64 增量。汇总后除以真实间隔。例如 2.5 秒下载 5,000,000 字节就是 2.0 MB/s |
+| 网卡重置或新增 | 跳过该接口第一次差分，其余连续接口仍可更新。全部无效时显示「—」。改选统计范围会清空旧网络历史 |
+| 暂停、睡眠或异常长间隔 | 清空差分基线。下一份计数只用于建立新基线，避免恢复时出现流量尖峰 |
+
+## 调度与界面生命周期
+
+| 状态 | 采样 | CPUI 和 AppKit |
+| --- | --- | --- |
+| 收起 | 自动模式每 3 秒 | 只更新状态项，不提交 CPUI 帧。30 秒未重开则释放离屏目标和图像 |
+| 展开 | 自动模式每 1 秒 | 即时使用最近快照，后续采样或交互触发绘制。弹窗锚定到状态按钮 |
+| 手动 | 可固定 1、2、5 秒 | 适用于收起和展开两种状态 |
+| 低电量或严重发热 | 将最短间隔限制为 2 秒 | 不启用循环动画 |
+| 暂停或系统睡眠 | 取消定时器 | 暂停保留最后读数，睡眠关闭弹窗。唤醒不会覆盖手动暂停 |
+
+`NSWorkspace` 的[睡眠](https://developer.apple.com/documentation/appkit/nsworkspace/willsleepnotification)与[唤醒](https://developer.apple.com/documentation/appkit/nsworkspace/didwakenotification)通知负责主要恢复路径。单调时间差超过计划周期的三倍时也会放弃差分。全局设置只保存显示组合、CPU 样式、接口名、周期、历史窗口。应用使用 [LSUIElement](https://developer.apple.com/documentation/bundleresources/information-property-list/lsuielement) 隐藏 Dock 图标，右键菜单保留退出入口。应用不自动注册登录项。
+
+## 菜单栏与弹窗布局
+
+[菜单栏样张](assets/menu-styles.png)使用与应用相同的 2× 模板图。Core Text 对齐双行基线，网速区占 54 pt，网速与 CPU 之间留 5 pt，状态按钮左右共留 8 pt。系统按背景给模板着色。下表是请求给 AppKit 的按钮宽度，单位为 pt。
+
+| CPU 样式 | 仅 CPU | 网速和 CPU | 含义 |
+| --- | --- | --- | --- |
+| 百分比 | 34 | 93 | 上排 CPU，下排整机使用率 |
+| 负载条 | 34 | 93 | 上排 CPU，下排负载条 |
+| 历史折线图 | 49 | 108 | 从左到右显示最近 12 次采样，采样间隔可变 |
+| 逐核柱图 | 49（12 核） | 108（12 核） | 每个逻辑核心占一柱，柱高对应本次负载 |
+
+百分比和横向负载条以双行显示，均无外框。历史折线图和逐核柱图共用高 20 pt 的圆角框，描边为 1 pt。历史折线按采样顺序等距排列，最新值在右侧，缺测时中断连线。沿用旧版历史样式的偏好值 2，逐核样式的偏好值仍为 3。
+
+逐核柱图在 12 核设备上含边框宽 41 pt，与历史折线图等宽。柱间留 1 pt，核心数增加时减小柱宽，所有逻辑核心始终各有一个位置。新样本按 Mach 下标读取 `Load.cores`，不排序、不合并。缺测时沿用上一次的柱数，首次采样前由 `ProcessInfo.processorCount` 预留空间。逐核读数参与状态比较，整机平均值相同时，负载在核心之间迁移也会刷新图像。
+
+仅网速模式为 62 pt。样式变化时重新计算宽度，同一种样式下切换单位、暂停或等待采样均保持宽度。监控面板从 AppKit 的有效外观读取浅色或深色模式，通过 ABI 2 的 `OMInput.light` 传入 CPUI。图表和控件的命中区域由 Rust 统一维护。
+
+## AppKit 与 CPUI 的边界
+
+[Panel.h](../ui/include/Panel.h) 定义固定宽度的 C 接口。Swift 在主线程独占不透明句柄，Rust 通过 [Context](https://docs.rs/cpui/0.4.3/cpui/struct.Context.html) 和 [Offscreen](https://docs.rs/cpui/0.4.3/cpui/struct.Offscreen.html) 驱动一帧，不再启动 winit 的事件循环。
+
+| 函数 | 所有权与错误处理 |
+| --- | --- |
+| `om_create` | 校验 ABI 版本、结构大小和 1× 或 2× 倍率。内容区 344 × 396 pt。跨屏倍率变化时重建目标 |
+| `om_render` | 同步复制 Swift 临时数组与 UTF-8 名称。Rust 拥有像素，返回宽高及改变标志。下一次可变调用前 Swift 必须完成复制 |
+| `om_action` | 与绘图共用逻辑坐标，返回时间范围、暂停、网卡选择、菜单或图表悬停区域。宿主处理原生菜单和快捷键 |
+| `om_destroy` | 主线程一次性释放句柄。失败后菜单栏和原生退出菜单仍然可用 |
+
+像素按 `0xAARRGGBB` 读取，在本机小端序使用 sRGB、`byteOrder32Little` 和 `premultipliedFirst`。Swift 校验实际尺寸再复制到 CGImage，避免 Core Animation 异步使用已被 Rust 改写的内存。无损伤时复用旧图像。Rust 对可能展开的 panic 做边界保护。
+
+## 后续指标
+
+下表是下一阶段的设计，当前版本未接入这些采集路径。
+
+| 指标 | 采集和计算 | 校验与降级 |
+| --- | --- | --- |
+| 内存 | `ProcessInfo.physicalMemory` 与 `host_statistics64(HOST_VM_INFO64)`。联动 = wire 页数 × 实际页长，压缩占用 = compressor 页数 × 页长。压力由 Dispatch 事件驱动 | 不重复计入已包含在 free 中的 speculative 页。只显示定义明确的分项，不用“总量减空闲”冒充 App 内存。压力仅显示正常、警告、严重或未知 |
+| 磁盘 | Foundation 读取卷容量。IOKit 逐设备按 registry entry ID 保存读写累计字节，分别计算 Δbytes / Δseconds，再对选定的同层设备求和 | 设备新增或消失、回退、长暂停时重建对应基线。热插拔后重建设备清单。无驱动统计仍显示容量。设备总计与进程账面 I/O 不要求相等 |
+| 进程 | `proc_listallpids` 与 `proc_pid_rusage(RUSAGE_INFO_V2)`。CPU = Δ(user + system) × 时基换算系数 / 实际间隔纳秒。内存按 `ri_phys_footprint` 排序 | 单核满载计为 100%，多线程进程可以超过 100%。保留前 5 名，显示可读数与枚举数。拒绝和已经退出的 PID 跳过，按需读取入榜名称 |
+| GPU | 从有效加速器读取驱动报告值，验证为有限数且处于 0–100，再除以 100 | 首次缺键隐藏功能。若多个加速器存在，按设备区分。不能简单求和或将缺失当作空闲 |
+
+进程排行需要单独的慢查询队列和可读范围标注，只有相关详情可见时才启动。天气会改变离线边界，单独立项。
+
+## 验收与实施顺序
+
+1. 已完成 CPU、网络、1 分钟与 5 分钟历史、逐核显示和常驻菜单。验证记录见[测试文档](verification.md)。
+2. 加入内存压力事件、内存分项、磁盘容量和双向读写曲线。覆盖外接盘热插拔与 APFS 共享空间。
+3. 加入可选进程前五名与 GPU 实验卡。验证 PID 复用、权限被拒、驱动缺键和独立停用。
+4. 补齐多屏、自动隐藏菜单栏、全屏空间、详细 VoiceOver 控件映射及长期能耗回归。
+
+**首轮性能目标，待完整长测。** Release 构建在同一台 Mac 上预热 1 分钟，再分别记录收起和展开各 10 分钟。收起时平均 CPU 低于单核的 0.5%，弹窗绘制次数为零。总览按秒更新时平均 CPU 低于单核的 2%，绘制与复制 P95 低于 4 ms，热启动点击到可见 P95 低于 100 ms。记录物理占用、唤醒次数和 Energy Impact，检查 100 次开合后缓冲和 Mach 资源是否持续增长。首版用 Instruments 与自身计数器分开测量采集、计算、绘制和呈现。

@@ -1,0 +1,8 @@
+cores=12 pageSize=16384 blocks=1 samples=32
+Reading(user: 6.578947368421053, system: 3.947368421052632, gpu: 51.0, wiredGiB: 2.86651611328125, compressedGiB: 0.0131988525390625, availableGB: 841.054347264, readMBs: 0.024612385771739596, writeMBs: 0.04018348697426873)
+proc_pid_rusage v2 readable=441/729 denied=288 other=0
+self CPU clock_ns=10795000 ticks=259040 timebase=125/3 converted_ns=10793333
+1x  360x354  input=ok  render+copy p50=0.049ms p95=0.083ms
+self CPU clock_ns=37925000 ticks=910247 timebase=125/3 converted_ns=37926958
+2x  720x708  input=ok  render+copy p50=0.166ms p95=0.323ms
+status item: shown=true closed=true

@@ -1,0 +1,232 @@
+import AppKit
+import MacSensors
+import MonitorCore
+import PanelBridge
+
+@MainActor
+final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    let popover = NSPopover()
+    let surface = Surface()
+    let sampler = Sampler()
+    var item: NSStatusItem?
+    var lastDisplay: StatusDisplay?
+    var latest = Snapshot()
+    var wifi = Set<String>()
+    var generation = 0
+    var seconds = 60
+    var mode = DisplayMode.both
+    var cpuStyle = CPUStyle.percent
+    var policy = SamplingPolicy()
+    private var streamTask: Task<Void, Never>?
+    private let preferences = UserDefaults.standard
+    private var launched = false
+    private var closedByClickAt: TimeInterval?
+    private let isChecking = CommandLine.arguments.contains("--verify")
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if !isChecking {
+            mode = DisplayMode(rawValue: preferences.integer(forKey: "mode")) ?? .both
+            cpuStyle = CPUStyle(rawValue: preferences.integer(forKey: "cpuStyle")) ?? .percent
+            let period = preferences.integer(forKey: "interval")
+            if [1, 2, 5].contains(period) { policy.seconds = period }
+            seconds = preferences.integer(forKey: "window") == 300 ? 300 : 60
+            if let name = preferences.string(forKey: "interface"), name.utf8.count <= Int(IF_NAMESIZE) {
+                policy.scope = .named(name)
+            }
+        }
+        let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item = status
+        guard let button = status.button else {
+            NSApp.terminate(nil)
+            return
+        }
+        button.target = self
+        button.action = #selector(statusClick(_:))
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        button.imagePosition = .imageOnly
+        button.setAccessibilityLabel("OstataMenu")
+        let controller = NSViewController()
+        controller.view = surface
+        popover.contentViewController = controller
+        popover.contentSize = Surface.size
+        popover.behavior = .transient
+        popover.animates = false
+        popover.delegate = self
+        surface.action = { [weak self] in self?.performPanelAction($0) }
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(
+            self, selector: #selector(sleeping), name: NSWorkspace.willSleepNotification, object: nil)
+        center.addObserver(
+            self, selector: #selector(waking), name: NSWorkspace.didWakeNotification, object: nil)
+        let nc = NotificationCenter.default
+        nc.addObserver(
+            self, selector: #selector(energyChanged), name: .NSProcessInfoPowerStateDidChange, object: nil)
+        nc.addObserver(
+            self, selector: #selector(energyChanged), name: ProcessInfo.thermalStateDidChangeNotification,
+            object: nil)
+        policy.conserve = shouldConserve
+        loadInterfaceNames()
+        let stream = sampler.snapshots
+        streamTask = Task { [weak self] in
+            for await snapshot in stream {
+                guard let self, snapshot.generation == self.generation, self.policy.interval != nil else {
+                    continue
+                }
+                self.latest = snapshot
+                self.update()
+            }
+        }
+        applyPolicy()
+        launched = true
+        if isChecking {
+            Task { await self.verify() }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard launched else { return true }
+        DispatchQueue.main.async { self.menu().popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil) }
+        return false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        streamTask?.cancel()
+        NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        if let item { NSStatusBar.system.removeStatusItem(item) }
+    }
+
+    func applyPolicy() {
+        generation += 1
+        if policy.interval != nil { latest = Snapshot(interfaces: latest.interfaces, generation: generation) }
+        sampler.configure(policy, generation: generation)
+        update()
+    }
+
+    func save() {
+        guard !isChecking else { return }
+        preferences.set(mode.rawValue, forKey: "mode")
+        preferences.set(cpuStyle.rawValue, forKey: "cpuStyle")
+        preferences.set(policy.seconds, forKey: "interval")
+        preferences.set(seconds, forKey: "window")
+        switch policy.scope {
+        case .automatic: preferences.removeObject(forKey: "interface")
+        case .named(let name): preferences.set(name, forKey: "interface")
+        }
+    }
+
+    private var shouldConserve: Bool {
+        let info = ProcessInfo.processInfo
+        return info.isLowPowerModeEnabled || info.thermalState == .serious || info.thermalState == .critical
+    }
+    @objc private func energyChanged() {
+        let value = shouldConserve
+        guard value != policy.conserve else { return }
+        policy.conserve = value
+        applyPolicy()
+    }
+    @objc func sleeping() {
+        popover.close()
+        policy.asleep = true
+        applyPolicy()
+    }
+    @objc func waking() {
+        policy.asleep = false
+        policy.conserve = shouldConserve
+        loadInterfaceNames()
+        applyPolicy()
+    }
+
+    private func loadInterfaceNames() {
+        Task { [weak self] in
+            let names = await Task.detached(priority: .utility) { SystemSensors.wifiInterfaces() }.value
+            self?.wifi = names
+            self?.update()
+        }
+    }
+
+    func update() {
+        let display = StatusDisplay(
+            mode: mode, style: cpuStyle, snapshot: latest, paused: policy.paused,
+            fallbackCoreCount: lastDisplay?.coreBars?.loads.count)
+        if display != lastDisplay, let button = item?.button {
+            if lastDisplay?.itemLength != display.itemLength { item?.length = display.itemLength }
+            button.image = display.image()
+            button.toolTip = display.summary + "\n单击查看历史，右键打开设置"
+            button.setAccessibilityValue(display.summary)
+            lastDisplay = display
+        }
+        if surface.active {
+            surface.present(
+                latest, seconds: seconds, scope: interfaceLabel, paused: policy.paused,
+                interval: Int(policy.interval ?? Double(max(1, policy.seconds))), summary: display.summary)
+        }
+    }
+
+    var interfaceLabel: String {
+        switch policy.scope {
+        case .automatic: return "自动汇总"
+        case .named(let name):
+            if !latest.interfaces.contains(name) { return "\(name) · 未连接" }
+            return wifi.contains(name) ? "Wi-Fi · \(name)" : name
+        }
+    }
+
+    @objc func statusClick(_ sender: NSStatusBarButton) {
+        if let event = NSApp.currentEvent, event.type == .rightMouseUp || event.modifierFlags.contains(.control)
+        {
+            popover.close()
+            menu().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY), in: sender)
+            return
+        }
+        if popover.isShown {
+            popover.close()
+            return
+        }
+        // A transient popover can dismiss on mouse-down before the button receives mouse-up.
+        if let at = closedByClickAt, ProcessInfo.processInfo.systemUptime - at < 0.35 {
+            closedByClickAt = nil
+            return
+        }
+        showPopover(sender)
+    }
+
+    func showPopover(_ button: NSStatusBarButton) {
+        policy.expanded = true
+        if let period = policy.interval { sampler.reschedule(seconds: period) }
+        surface.show(scale: button.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+        update()
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        if popover.isShown { surface.window?.makeFirstResponder(surface) } else { stopPresentation() }
+    }
+
+    func popoverWillClose(_ notification: Notification) {
+        if let button = item?.button, let window = button.window,
+            NSApp.currentEvent?.type == .leftMouseDown,
+            window.convertToScreen(button.convert(button.bounds, to: nil)).contains(NSEvent.mouseLocation)
+        {
+            closedByClickAt = ProcessInfo.processInfo.systemUptime
+        }
+        stopPresentation()
+    }
+    private func stopPresentation() {
+        surface.hide()
+        policy.expanded = false
+        if let period = policy.interval { sampler.reschedule(seconds: period) }
+    }
+
+    func performPanelAction(_ value: Int32) {
+        switch Int(value) {
+        case OM_MINUTE, OM_FIVE:
+            seconds = Int(value) == OM_MINUTE ? 60 : 300
+            save()
+            update()
+        case OM_PAUSE: togglePause()
+        case OM_MENU: menu().popUp(positioning: nil, at: NSPoint(x: 191, y: 38), in: surface)
+        case OM_INTERFACES: interfaces().popUp(positioning: nil, at: NSPoint(x: 154, y: 67), in: surface)
+        case -1: popover.close()
+        default: break
+        }
+    }
+}

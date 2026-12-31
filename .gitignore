@@ -1,0 +1,5 @@
+.build/
+.swiftpm/
+ui/target/
+dist/
+.DS_Store

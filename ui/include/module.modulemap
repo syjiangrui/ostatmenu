@@ -1,0 +1,4 @@
+module PanelBridge {
+    header "Panel.h"
+    export *
+}

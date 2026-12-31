@@ -1,0 +1,196 @@
+import AppKit
+import MacSensors
+import MonitorCore
+import PanelBridge
+
+extension Controller {
+    // Only invoked from the command line with --verify. Does not alter saved settings.
+    func verify() async {
+        func check(_ condition: Bool, _ message: String) {
+            if !condition {
+                FileHandle.standardError.write(Data("FAIL \(message)\n".utf8))
+                exit(1)
+            }
+        }
+        func sleep(_ seconds: Double) async {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+        }
+        func emit(_ text: String) {
+            print(text)
+            fflush(stdout)
+        }
+        func write(_ image: CGImage?, _ name: String) {
+            guard let image,
+                let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+            else {
+                check(false, "missing image \(name)")
+                return
+            }
+            let dest = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(
+                name)
+            do { try data.write(to: dest) } catch { check(false, "\(error)") }
+        }
+        guard let button = item?.button else {
+            check(false, "status button absent")
+            return
+        }
+        // Keep the verification-only status item visible, but don't mix user
+        // clicks with a closed-panel measurement. Restore its action before testing it.
+        let action = button.action
+        button.action = nil
+        let wait = CommandLine.arguments.contains("--history") ? 62.0 : 4.4
+        await sleep(1.5)
+        let t0 = SystemSensors.time
+        let start = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+        await sleep(wait)
+        let cpu =
+            Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - start) / 1e9 / (SystemSensors.time - t0)
+            * 100
+        button.action = action
+        check(
+            surface.frameCount == 0,
+            "initial measurement interrupted by popover activity (frames=\(surface.frameCount))")
+        check(latest.last?.cpu != nil, "CPU baseline")
+        check(
+            latest.last?.network != nil || latest.interfaces.filter(InterfaceScope.automatic.includes).isEmpty,
+            "network baseline")
+        emit(
+            "hidden samples=\(latest.history.count) renders=\(surface.frameCount) cpu%=\(String(format:"%.3f",cpu))"
+        )
+        emit("native summary: \(lastDisplay?.summary ?? "")")
+        check(button.image?.isTemplate == true, "status tint")
+        let imageWidth = button.image?.size.width ?? 0
+        let nativeWidth = button.bounds.width
+        emit("menu bar: length=\(item?.length ?? 0) button=\(nativeWidth) image=\(imageWidth)")
+        check(imageWidth == 85 && nativeWidth >= imageWidth && item?.length == 93, "native status width")
+        if let data = button.image?.tiffRepresentation, let rep = NSBitmapImageRep(data: data) {
+            write(rep.cgImage, "status.png")
+        }
+        // An external click can legitimately dismiss a transient popover while
+        // waiting for two live samples. Isolate that wait from unrelated desktop events.
+        popover.behavior = .applicationDefined
+        button.performClick(nil)
+        check(popover.isShown && surface.active && surface.window != nil, "native popover")
+        let opened = surface.frameCount
+        await sleep(2.3)
+        check(surface.frameCount > opened, "live refresh")
+        write(surface.image, "live.png")
+        let panel = Surface()
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.show(scale: 1)
+        panel.present(latest, seconds: 60, scope: interfaceLabel, paused: false, interval: 1, summary: "")
+        check(panel.image?.width == Int(OM_WIDTH), "1x")
+        write(panel.image, "live-1x.png")
+        panel.show(scale: 2)
+        panel.present(latest, seconds: 60, scope: interfaceLabel, paused: false, interval: 1, summary: "")
+        check(panel.image?.width == Int(OM_WIDTH) * 2, "2x")
+        write(panel.image, "live-2x.png")
+        let dark = panel.image
+        panel.appearance = NSAppearance(named: .aqua)
+        panel.present(latest, seconds: 60, scope: interfaceLabel, paused: false, interval: 1, summary: "")
+        write(panel.image, "light-2x.png")
+        check(panel.image !== dark, "appearance switch")
+        panel.hide()
+        func click(_ x: CGFloat, _ y: CGFloat) {
+            let location = surface.convert(NSPoint(x: x, y: y), to: nil)
+            for kind: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                if let event = NSEvent.mouseEvent(
+                    with: kind, location: location, modifierFlags: [], timestamp: 0,
+                    windowNumber: surface.window?.windowNumber ?? 0, context: nil, eventNumber: 1,
+                    clickCount: 1, pressure: 1)
+                {
+                    if kind == .leftMouseDown {
+                        surface.mouseDown(with: event)
+                    } else {
+                        surface.mouseUp(with: event)
+                    }
+                }
+            }
+        }
+        click(263, 21)
+        check(seconds == 300, "five minute click")
+        write(surface.image, "five.png")
+        click(204, 21)
+        check(seconds == 60, "one minute click")
+        click(129, 21)
+        check(policy.paused, "pause")
+        let frozen = latest.last
+        await sleep(1.2)
+        check(latest.last == frozen, "pause suppressed delivery")
+        sleeping()
+        waking()
+        popover.behavior = .transient
+        check(policy.paused && !surface.active, "pause survived wake")
+        togglePause()
+        await sleep(0.22)
+        check(latest.last?.cpu == nil && latest.last?.network == nil, "resume must re-baseline")
+        let frames = surface.frameCount
+        await sleep(3.25)
+        check(latest.last?.cpu != nil && surface.frameCount == frames, "hidden resume")
+        let before = SystemSensors.time
+        for _ in 0..<100 {
+            showPopover(button)
+            check(popover.isShown && surface.active, "opening")
+            popover.close()
+            check(!popover.isShown && !surface.active, "closing")
+        }
+        let dt = SystemSensors.time - before
+        if let modes = menu().item(at: 1)?.submenu {
+            modes.performActionForItem(at: 1)
+            check(mode == .network, "network-only status")
+            modes.performActionForItem(at: 2)
+            check(mode == .cpu, "CPU-only status")
+            modes.performActionForItem(at: 0)
+            check(mode == .both, "combined status")
+            for style in [CPUStyle.meter, .history, .cores, .percent] {
+                let index = modes.indexOfItem(withTitle: style.label)
+                check(index >= 0, "CPU menu item")
+                modes.performActionForItem(at: index)
+                check(cpuStyle == style && item?.length == lastDisplay?.itemLength, "CPU menu style")
+                if style == .meter || style == .percent {
+                    check(item?.length == 93 && button.image?.size.width == 85, "unframed CPU width")
+                }
+                if style == .history {
+                    check(item?.length == 108 && lastDisplay?.history.isEmpty == false, "history line")
+                    write(
+                        (button.image?.representations.first as? NSBitmapImageRep)?.cgImage,
+                        "status-history.png")
+                }
+                if style == .cores {
+                    let count = SystemSensors.cpu()?.count ?? 0
+                    let loads = lastDisplay?.coreBars?.loads ?? []
+                    check(count > 0 && loads.count == count, "Mach processor count")
+                    check(
+                        loads == latest.last?.cpu?.cores.map { $0.map { Int(($0 * 100).rounded()) } },
+                        "per-core readings")
+                    emit(
+                        "core bars: \(loads.count) / \(count) logical processors, status width=\(item?.length ?? 0)"
+                    )
+                    write(
+                        (button.image?.representations.first as? NSBitmapImageRep)?.cgImage, "status-cores.png")
+                }
+            }
+        } else {
+            check(false, "missing display menu")
+        }
+        if let name = latest.interfaces.first {
+            let options = interfaces()
+            options.performActionForItem(at: 2)
+            check(policy.scope == .named(name), "manual network interface")
+            options.performActionForItem(at: 0)
+            check(policy.scope == .automatic, "automatic network interface")
+        }
+        if let rates = menu().item(at: 3)?.submenu {
+            rates.performActionForItem(at: 2)
+            check(policy.seconds == 1, "one-second refresh")
+            rates.performActionForItem(at: 0)
+            check(policy.seconds == 0, "automatic refresh")
+        } else {
+            check(false, "missing interval menu")
+        }
+        emit(
+            "PASS 100 popover cycles in \(String(format:"%.2f",dt))s, live refresh, 4 CPU styles, light/dark, 1x/2x, 1min/5min, pause, simulated sleep/wake, hidden rendering"
+        )
+        NSApp.terminate(nil)
+    }
+}

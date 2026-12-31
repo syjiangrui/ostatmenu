@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" style="max-width:100%;height:auto" width="1100" height="584" viewBox="0 0 1100 584" role="img" aria-labelledby="title desc">
+  <title id="title">OstataMenu 单进程架构</title>
+  <desc id="desc">后台由 Swift 读取系统计数、计算差分并保存历史。主线程只取最新快照。菜单栏常驻，展示弹窗时通过 C 接口驱动 Rust CPUI，AppKit 把图像显示在原生弹窗里。</desc>
+  <defs>
+    <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10Z" fill="#667992"/>
+    </marker>
+    <style>
+      text { font-family: -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif; fill:#142640 }
+      .title { font-weight:700; font-size:26px }
+      .caption { font-weight:600; font-size:16px; fill:#49607D }
+      .label { font-weight:600; font-size:20px }
+      .body { font-size:16px; fill:#405775 }
+      .line { fill:none; stroke:#667992; stroke-width:2; marker-end:url(#tip) }
+      .chip { font-size:15px; font-weight:600; text-anchor:middle; fill:#425B7B }
+      .box { fill:#fff; stroke:#CDD8E6; stroke-width:1.5 }
+    </style>
+  </defs>
+  <rect width="1100" height="584" rx="22" fill="#F6F8FC"/>
+  <text class="title" x="36" y="49">OstataMenu　单进程数据流</text>
+  <text class="caption" x="1064" y="47" text-anchor="end">一个系统事件循环 · 按需绘制</text>
+  <rect x="24" y="76" width="1052" height="198" rx="17" fill="#E6F4F1"/>
+  <text class="caption" x="46" y="111" style="fill:#226655">后台工作队列　/　Swift</text>
+  <g transform="translate(46 132)">
+    <rect class="box" width="272" height="116" rx="12"/>
+    <text class="label" x="20" y="34">macOS 数据源</text>
+    <text class="body" x="20" y="66">Mach · Darwin · sysctl</text>
+    <text class="body" x="20" y="91">CPU 计数与网卡收发字节</text>
+  </g>
+  <path class="line" d="M320 195H409"/>
+  <text class="chip" x="365" y="181">原始值</text>
+  <g transform="translate(414 132)">
+    <rect class="box" width="272" height="116" rx="12"/>
+    <text class="label" x="20" y="34">采样协调器</text>
+    <text class="body" x="20" y="66">按可见性设置采样周期</text>
+    <text class="body" x="20" y="91">按实际时间差分，标记缺失</text>
+  </g>
+  <path class="line" d="M688 195H777"/>
+  <text class="chip" x="733" y="181">指标</text>
+  <g transform="translate(782 132)">
+    <rect class="box" width="272" height="116" rx="12"/>
+    <text class="label" x="20" y="34">快照与历史</text>
+    <text class="body" x="20" y="66">单写入者，保留最近 5 分钟</text>
+    <text class="body" x="20" y="91">只发布最新一份不可变快照</text>
+  </g>
+  <rect x="24" y="322" width="1052" height="198" rx="17" fill="#E8EFFB"/>
+  <text class="caption" x="46" y="357" style="fill:#335FA6">主线程　/　AppKit 驱动</text>
+  <path class="line" d="M918 250V372"/>
+  <text class="chip" x="899" y="303" style="text-anchor:end">合并更新，队列容量为 1</text>
+  <g transform="translate(782 378)">
+    <rect class="box" width="272" height="116" rx="12"/>
+    <text class="label" x="20" y="34">菜单栏控制器</text>
+    <text class="body" x="20" y="66">NSStatusItem 显示数字</text>
+    <text class="body" x="20" y="91">按钮管理弹窗与退出菜单</text>
+  </g>
+  <path class="line" d="M780 440H691"/>
+  <text class="chip" x="735" y="426">展开时</text>
+  <g transform="translate(414 378)">
+    <rect class="box" width="272" height="116" rx="12"/>
+    <text class="label" x="20" y="34">弹窗宿主</text>
+    <text class="body" x="20" y="66">NSPopover 锚定状态项</text>
+    <text class="body" x="20" y="91">NSView 转发输入、呈现像素</text>
+  </g>
+  <path class="line" d="M323 440H409" marker-start="url(#tip)"/>
+  <text class="chip" x="366" y="426">C ABI</text>
+  <g transform="translate(46 378)">
+    <rect width="272" height="116" rx="12" fill="#1D3559"/>
+    <text class="label" x="20" y="34" style="fill:#FFF">Rust · CPUI</text>
+    <text class="body" x="20" y="66" style="fill:#D4E6FF">Context + Offscreen</text>
+    <text class="body" x="20" y="91" style="fill:#D4E6FF">绘制图表，返回用户操作</text>
+  </g>
+  <circle cx="42" cy="552" r="5" fill="#25846E"/>
+  <text class="body" x="57" y="558">收起后只更新菜单栏，停止弹窗绘制。系统睡眠时暂停采样，唤醒后重新建立基线。</text>
+</svg>
