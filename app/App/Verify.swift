@@ -19,6 +19,11 @@ extension Controller {
             print(text)
             fflush(stdout)
         }
+        func firstRead(_ label: String, since start: Double, ready: () -> Bool) async {
+            while !ready(), SystemSensors.time - start < 1.5 { await sleep(0.01) }
+            check(ready(), "\(label) did not arrive before the regular sample")
+            emit(String(format: "%@ first read: %.0f ms", label, (SystemSensors.time - start) * 1000))
+        }
         func write(_ image: CGImage?, _ name: String) {
             guard let image,
                 let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
@@ -115,10 +120,18 @@ extension Controller {
                 }
             }
         }
+        // A five-second policy makes it clear whether the first results
+        // depend on a periodic sample. Detail reads must not advance history.
+        let oldInterval = policy.seconds
+        policy.seconds = 5
+        applyPolicy()
         let totals = latest.totals
+        let networkHistory = latest.last?.time
+        let networkStart = SystemSensors.time
         click(70, 65)
         check(surface.page == .network, "network details")
-        await sleep(2.3)
+        await firstRead("Network ranking", since: networkStart) { surface.processTotal != -1 }
+        check(latest.last?.time == networkHistory, "network detail advanced history")
         check(surface.processTotal != -1 && surface.image != nil, "network ranking delivered")
         if CommandLine.arguments.contains("--require-network") {
             check(surface.processTotal >= 0 && latest.totals != nil, "network statistics")
@@ -133,7 +146,6 @@ extension Controller {
                 (latest.totals?.down ?? 0) >= totals.down && (latest.totals?.up ?? 0) >= totals.up,
                 "session totals")
         }
-        let oldInterval = policy.seconds
         policy.seconds = 2
         applyPolicy()
         await sleep(0.12)
@@ -168,14 +180,16 @@ extension Controller {
             options.performActionForItem(at: 0)
             await sleep(0.15)
             check(
-                latest.totals == frozenTotals && policy.scope == .automatic, "network detail session preserved")
+                policy.scope == .automatic && (latest.totals?.down ?? 0) >= (frozenTotals?.down ?? 0)
+                    && (latest.totals?.up ?? 0) >= (frozenTotals?.up ?? 0),
+                "network detail session preserved")
         }
         surface.cancelOperation(nil)
         check(surface.page == .overview && surface.processTotal == -1, "network cleanup")
         click(227, 24)
         click(90, 145)
         click(55, 24)
-        await sleep(0.1)
+        await sleep(0.65)
         check(surface.page == .overview && surface.processTotal == -1, "ignore late network results")
         click(85, 300)
         check(surface.page == .memory, "memory details")
@@ -198,10 +212,20 @@ extension Controller {
         click(227, 24)
         check(seconds == 60, "one minute click")
         check(latest.clocks.isEmpty, "no clock sampling in overview")
+        policy.seconds = 5
+        applyPolicy()
+        let cpuHistory = latest.last?.time
+        let cpuStart = SystemSensors.time
         click(90, 450)
         check(surface.page == .cpu, "CPU details from history")
-        await sleep(2.3)
-        check(surface.processTotal >= 0 && surface.image != nil, "CPU process ranking delivered")
+        if CommandLine.arguments.contains("--require-frequency") {
+            await firstRead("CPU frequency", since: cpuStart) { latest.clocks.contains { $0.ghz != nil } }
+        }
+        await firstRead("CPU ranking", since: cpuStart) { surface.processTotal >= 0 }
+        check(latest.last?.time == cpuHistory, "CPU detail advanced history")
+        check(surface.image != nil, "CPU process ranking delivered")
+        policy.seconds = oldInterval
+        applyPolicy()
         let clocks = latest.clocks
         let valid = clocks.compactMap(\.ghz)
         emit(

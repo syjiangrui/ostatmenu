@@ -130,7 +130,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 let list = await scanner.read()
                 guard !Task.isCancelled else { return }
                 if let list { self?.surface.setProcesses(list) }
-                try? await Task.sleep(for: .seconds(list == nil ? 1 : 5))
+                try? await Task.sleep(for: list == nil ? .milliseconds(500) : .seconds(5))
             }
         }
     }

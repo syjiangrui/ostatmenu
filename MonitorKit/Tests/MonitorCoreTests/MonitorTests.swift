@@ -121,6 +121,48 @@ final class MonitorTests: XCTestCase {
         XCTAssertNil(m.history[2].network)
     }
 
+    func testFirstDeltaPrecedesFiveSecondPeriodAndPauseCancelsIt() async throws {
+        let sampler = Sampler()
+        var frames = sampler.snapshots.makeAsyncIterator()
+        var policy = SamplingPolicy(seconds: 5)
+        sampler.configure(policy, generation: 1)
+        let initial = await frames.next()
+        let baseline = try XCTUnwrap(initial?.last)
+        XCTAssertNil(baseline.cpu)
+        XCTAssertNil(baseline.network)
+        XCTAssertNotNil(baseline.memory)
+
+        let next = await frames.next()
+        let live = try XCTUnwrap(next?.last)
+        XCTAssertNotNil(live.cpu)
+        XCTAssertGreaterThan(live.time - baseline.time, 0.2)
+        XCTAssertLessThan(live.time - baseline.time, 1.2)
+        if next?.interfaces.contains(where: policy.scope.includes) == true {
+            XCTAssertNotNil(live.network)
+        }
+
+        // The next update must use the regular interval. A new pause
+        // during the resume window must disarm the one-shot as well.
+        try await Task.sleep(for: .milliseconds(750))
+        policy.paused = true
+        sampler.configure(policy, generation: 2)
+        let paused = await frames.next()
+        XCTAssertEqual(paused?.generation, 2)
+        XCTAssertEqual(paused?.history, next?.history)
+        policy.paused = false
+        sampler.configure(policy, generation: 3)
+        let resumed = await frames.next()
+        XCTAssertEqual(resumed?.last?.startsSegment, true)
+        policy.paused = true
+        sampler.configure(policy, generation: 4)
+        _ = await frames.next()
+        try await Task.sleep(for: .milliseconds(600))
+        sampler.configure(policy, generation: 5)
+        let frozen = await frames.next()
+        XCTAssertEqual(frozen?.generation, 5)
+        XCTAssertEqual(frozen?.history, resumed?.history)
+    }
+
     func testSamplerReconfiguresWithoutInsertingEmptyReadings() async throws {
         let sampler = Sampler()
         let finished = expectation(description: "Snapshots from the live sampling queue")
@@ -177,6 +219,9 @@ final class MonitorTests: XCTestCase {
             XCTAssertNil(resumed.last?.network)
             XCTAssertNotNil(resumed.last?.memory)
             XCTAssertEqual(resumed.last?.startsSegment, true)
+            let restarted = try await next(7)
+            XCTAssertNotNil(restarted.last?.cpu)
+            XCTAssertLessThan(try XCTUnwrap(restarted.last).time - XCTUnwrap(resumed.last).time, 1.2)
         }
         await fulfillment(of: [finished], timeout: 12)
         consumer.cancel()

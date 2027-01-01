@@ -63,6 +63,20 @@ final class NetworkDetailTests: XCTestCase {
         ]
     }
 
+    func testFirstHalfSecondUsesElapsedTimeAndMergesAdjacentUpdate() throws {
+        let meter = NetworkProcessMeter()
+        XCTAssertTrue(meter.select(.init(scope: .automatic, interfaces: ["en0": link(0, 4)])))
+        meter.update(1, row(1, down: 1000))
+        XCTAssertNil(meter.finish(time: 1, ticks: 100))
+        meter.update(1, row(1, down: 1250))
+        let first = try XCTUnwrap(meter.finish(time: 1.5, ticks: 150))
+        XCTAssertEqual(first.rows.first?.value, 500)
+        meter.update(1, row(1, down: 1300))
+        XCTAssertNil(meter.finish(time: 1.6, ticks: 160))
+        meter.update(1, row(1, down: 1450))
+        XCTAssertEqual(meter.finish(time: 2.5, ticks: 250)?.rows.first?.value, 200)
+    }
+
     func testNetworkTopFiveGroupsFlowsAndOrdersByBothDirections() throws {
         let meter = NetworkProcessMeter()
         XCTAssertTrue(

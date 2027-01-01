@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "ostatmenu-ui"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "cpui",
 ]

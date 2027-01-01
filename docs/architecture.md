@@ -71,7 +71,7 @@
 
 #### 进程 CPU 占用
 
-[ProcessScanner](../MonitorKit/Sources/MacSensors/ProcessScanner.swift) 在独立 actor 内枚举可读进程。以相同 PID 和 `ri_proc_start_abstime` 匹配连续样本，丢弃退出、复用和计数倒退的进程。`100 × Δ(ri_user_time + ri_system_time) / Δmach_absolute_time` 使用同一 Mach 时基，单核满载为 100%。首次间隔 1 秒，随后每 5 秒刷新可读进程的前五名。CPU 与内存详情复用同一排行视图，切换时取消旧任务并清空行。
+[ProcessScanner](../MonitorKit/Sources/MacSensors/ProcessScanner.swift) 在独立 actor 内枚举可读进程。以相同 PID 和 `ri_proc_start_abstime` 匹配连续样本，丢弃退出、复用和计数倒退的进程。`100 × Δ(ri_user_time + ri_system_time) / Δmach_absolute_time` 使用同一 Mach 时基，单核满载为 100%。首次扫描建立基线，约 0.5 秒后再次扫描，随后每 5 秒刷新可读进程的前五名。内存排行首次扫描即可返回。CPU 与内存详情复用同一排行视图，切换时取消旧任务并清空行。
 
 ### 内存
 
@@ -116,7 +116,7 @@
 - [NetworkProcessRoute](../MonitorKit/Sources/MacSensors/NetworkProcessRoute.swift) 在自动模式的每次排行查询前，通过 [SystemConfiguration 全局网络配置](https://developer.apple.com/documentation/systemconfiguration/scdynamicstorekeycreatenetworkglobalentity%28_%3A_%3A_%3A%29) 同时读取 IPv4、IPv6 的主接口和系统代理。主接口中有活动的 `utun*` 或 `ppp*` 时，榜单只选这些主隧道，去掉物理网卡上重复的外层转发。其他情况下使用 `en*`。仅有闲置隧道不会切换统计范围。
 - 启用了指向本机的 HTTP、HTTPS 或 SOCKS 代理时，额外匹配 `lo0` 上的代理端口。只保留客户端连接，用服务端连接识别转发进程，整轮结束时剔除它的上游流量。只读取回环地址字段中的端口，不保存地址或检查传输内容。手选网卡不执行代理匹配。接口或代理端口变化时清空榜单并重建进程基线，不影响网卡总量。
 - 主隧道模式可能漏掉绕行的直连流量。系统没有将分流隧道列为主接口、代理使用独立转发进程、使用 PAC 或客户端自行设置代理时，可能无法还原实际应用。手选物理接口可以直接检查网卡上的进程。
-- 首次查询建立基线，后续共用主采样计时器。`NetworkProcessMeter` 用所选活动网卡的索引过滤连接。按来源标识、进程身份和连接起始时刻匹配前后读数，先差分再按 PID 与 `uniqueProcessID` 合并。仅能确认在本轮内新建的连接才从零开始。连接移除时释放基线，保留本轮已收到的增量，避免其他连接的流量被抵消。
+- 首次查询建立基线，约 0.5 秒后再次查询，随后跟随主采样计时器。`NetworkProcessMeter` 用所选活动网卡的索引过滤连接。按来源标识、进程身份和连接起始时刻匹配前后读数，先差分再按 PID 与 `uniqueProcessID` 合并。仅能确认在本轮内新建的连接才从零开始。连接移除时释放基线，保留本轮已收到的增量，避免其他连接的流量被抵消。
 - 以两次查询完成之间的实际秒数换算 B/s。若开页紧邻采样时刻，不足 0.25 秒的片段合入下一轮。按上传与下载合计速率降序取前五，同速时 PID 小的优先。网卡计数包括协议开销，进程统计可能遗漏短连接、无接口归属的流量或隧道内层数据。二者独立计算。
 - 暂停、离页、切换接口和关闭弹窗释放旧订阅，恢复时重建基线。控制器通过 `generation` 丢弃迟到的查询结果。进程榜区分加载、接口不可用和没有活跃进程。私有框架或所需字段不可用时，网卡曲线与累计量照常更新。
 
@@ -127,16 +127,18 @@
 | 收起 | 自动模式每 3 秒 | 只更新状态项，不提交 CPUI 帧。30 秒未重开则释放离屏目标和图像 |
 | 展开 | 自动模式每 1 秒 | 即时使用最近快照，后续采样或交互触发绘制。弹窗锚定到状态按钮 |
 | 手动 | 可固定 1、2、5 秒 | 适用于收起和展开两种状态 |
-| 低电量或严重发热 | 将最短间隔限制为 2 秒 | 不启用循环动画 |
+| 低电量或严重发热 | 常规采样间隔至少 2 秒 | 不启用循环动画 |
 | 暂停或系统睡眠 | 将计时器停到 `.distantFuture` | 暂停保留最后读数，睡眠关闭弹窗。唤醒不会覆盖手动暂停 |
 
 `Controller` 将策略和 `Sampler.Detail` 一起交给采样队列。每次只启用一种附加采样，即 CPU 频率、网络排行或两者都关闭。CPU 和内存的进程扫描另由 `ProcessScanner` 执行。
 
-- 主计时器只在有效周期变化时重新安排，下一次触发时间扣除距上次采样已过的时间。仅当网卡名称集合变化时重排菜单列表。
+- 启动或恢复时立即读取系统计数，先发布内存读数。`Sampler` 用同一个计时器在基线后约 300 ms 触发一次，按实际时间差计算首组 CPU 和网速，再转为常规周期。首轮允许 5 ms 调度余量，常规周期允许 75 ms。改周期时扣除距上次采样已过的时间。
+- 进入 CPU 或网络详情时，分别在采样队列安排一次约 300 ms 或 500 ms 后的读取。频率随已有快照发布，网络排行单独回调。两者都不写入系统历史，也不重复累计网卡字节。主计时器在等候首读期间和首读后 250 ms 内仍更新常驻指标，跳过详情采样，避免短间隔覆盖读数。
+- 切页、收起、暂停或睡眠时取消对应的一次性任务，释放订阅。仅当网卡名称集合变化时重排菜单列表。
 - 同一网络范围内调整周期只更新回调，保留订阅和差分基线。每次查询捕获当时的回调，控制器按代次丢弃迟到的结果。切换网卡时 `Monitor.select` 清除旧网络曲线，保留各接口计数、累计量和 CPU、内存历史。
 - 网络详情的快照和排行分两次到达。第一次更新安排 16 ms 后刷新。如果第二次更新在这之前到达，就立即用最新数据绘制一帧，取消原定的刷新。单独到达的结果仍能显示。菜单栏和指针事件直接处理，收起时取消待绘制的帧。
 
-`NSWorkspace` 的[睡眠](https://developer.apple.com/documentation/appkit/nsworkspace/willsleepnotification)与[唤醒](https://developer.apple.com/documentation/appkit/nsworkspace/didwakenotification)通知负责系统休眠。首次启动或从停采状态恢复时立即读取两组计数作为基线。时间差超过相邻两次计划周期中较长者的三倍时丢弃差分。这样，从 5 秒切换到 1 秒时，第一段有效的 5 秒数据仍可使用，之后按 1 秒周期判断。
+`NSWorkspace` 的[睡眠](https://developer.apple.com/documentation/appkit/nsworkspace/willsleepnotification)与[唤醒](https://developer.apple.com/documentation/appkit/nsworkspace/didwakenotification)通知负责系统休眠。时间差超过相邻两次计划周期中较长者的三倍时丢弃差分。这样，从 5 秒切换到 1 秒时，第一段有效的 5 秒数据仍可使用，之后按 1 秒周期判断。
 
 全局设置只保存显示组合、内存和 CPU 样式、接口名、周期、历史窗口。应用使用 [LSUIElement](https://developer.apple.com/documentation/bundleresources/information-property-list/lsuielement) 隐藏 Dock 图标，右键菜单保留退出入口。应用不自动注册登录项。
 
