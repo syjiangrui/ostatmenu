@@ -2,7 +2,7 @@ use crate::{Core, Dashboard, HEIGHT, Memory, Point, Process, WIDTH, hit};
 use cpui::{Context, Offscreen, Theme};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-const ABI: u32 = 4;
+const ABI: u32 = 6;
 
 pub struct Panel {
     ctx: Context,
@@ -19,9 +19,13 @@ pub struct Input {
     name: *const u8,
     processes: *const Process,
     memory: Memory,
+    total_down: u64,
+    total_up: u64,
+    has_totals: u32,
     process_count: u32,
     readable: u32,
     process_total: i32,
+    app_traffic: u32,
     count: u32,
     core_count: u32,
     name_len: u32,
@@ -122,9 +126,11 @@ pub unsafe extern "C" fn om_render(
         d.network.clear();
         d.network.push_str(name);
         d.memory = input.memory;
+        d.totals = (input.has_totals != 0).then_some((input.total_up, input.total_down));
         d.page = input.page.into();
         d.readable = input.readable;
         d.process_total = input.process_total;
+        d.app_traffic = input.app_traffic != 0;
         d.seconds = input.seconds;
         d.paused = input.paused != 0;
         d.light = input.light != 0;
@@ -153,6 +159,16 @@ pub unsafe extern "C" fn om_render(
 #[unsafe(no_mangle)]
 pub extern "C" fn om_action(x: f32, y: f32, page: u32) -> i32 {
     hit(x, y, page.into()) as i32
+}
+
+/// # Safety
+/// The main thread owns a live panel for the duration of this read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn om_hover_changed(panel: *const Panel, x: f32, y: f32) -> i32 {
+    let Some(panel) = (unsafe { panel.as_ref() }) else {
+        return 0;
+    };
+    panel.dashboard.hover_changed((x, y)) as i32
 }
 
 /// # Safety

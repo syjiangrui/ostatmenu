@@ -5,27 +5,22 @@ import PanelBridge
 
 @MainActor
 final class Surface: NSView {
-    enum Page: UInt32 { case overview, memory, cpu }
+    enum Page: UInt32 { case overview, memory, cpu, network }
     static let size = NSSize(width: Int(OM_WIDTH), height: Int(OM_HEIGHT))
 
     var action: ((Int32) -> Void)?
     private var panel: OpaquePointer?
     private var screenScale = 0
-    private var points = [OMPoint]()
-    private var cores = [OMCore]()
-    private var memory = OMMemory()
-    private var processes = [OMProcess]()
-    private(set) var processTotal: Int32 = -1
-    private var readable: UInt32 = 0
+    private var frameTimeout: DispatchWorkItem?
+    private var content = PanelContent()
+    var processTotal: Int32 { content.processTotal }
     private(set) var page = Page.overview
-    private var scope = ""
-    private var duration = 60
-    private var paused = false
     private var pointer = NSPoint(x: -1, y: -1)
     private var pressed: Int32 = 0
     private var tracking: NSTrackingArea?
     private(set) var active = false
     private(set) var frameCount = 0
+    var frameTimes: [Double]?  // Enabled only by --verify --profile.
     private(set) var image: CGImage?
     private var releaseWork: DispatchWorkItem?
     private let warning = NSTextField(labelWithString: "暂时无法绘图，请重新打开面板")
@@ -34,6 +29,24 @@ final class Surface: NSView {
     override var isFlipped: Bool { true }
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() { layer?.contents = image }
+
+    // A network sample and its ranking arrive separately. Draw when the
+    // second update arrives, or after one frame if only one arrives.
+    private func requestFrame() {
+        guard page == .network, window != nil, frameTimeout == nil else {
+            drawFrame()
+            return
+        }
+        let timeout = DispatchWorkItem { [weak self] in self?.drawFrame() }
+        frameTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16), execute: timeout)
+    }
+
+    private func cancelPendingFrame() {
+        frameTimeout?.cancel()
+        frameTimeout = nil
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     init() {
@@ -60,6 +73,7 @@ final class Surface: NSView {
     func hide() {
         guard active else { return }
         active = false
+        cancelPendingFrame()
         setPage(.overview)
         pressed = 0
         let work = DispatchWorkItem { [weak self] in
@@ -104,87 +118,40 @@ final class Surface: NSView {
     func setPage(_ page: Page) {
         self.page = page
         pointer = NSPoint(x: -1, y: -1)
-        processes.removeAll()
-        processTotal = -1
-        readable = 0
+        content.setProcesses(nil)
         if active { drawFrame() }
     }
 
     func setProcesses(_ result: ProcessRanking) {
-        readable = UInt32(result.readable)
-        processTotal = Int32(result.total)
-        processes = result.rows.map { process in
-            var row = OMProcess()
-            row.value = process.value
-            row.pid = process.pid
-            withUnsafeMutableBytes(of: &row.name) { bytes in
-                bytes.copyBytes(from: process.name.utf8.prefix(bytes.count - 1))
-            }
-            return row
-        }
-        drawFrame()
+        content.setProcesses(result)
+        requestFrame()
     }
 
     func present(_ data: Snapshot, seconds: Int, scope: String, paused: Bool, summary: String) {
         guard active else { return }
-        self.scope = scope
-        self.duration = seconds
-        self.paused = paused
+        if page == .network, (paused && scope != content.scope) || (content.paused && !paused) {
+            content.setProcesses(nil)
+        }
+        content.update(data, seconds: seconds, scope: scope, paused: paused)
         setAccessibilityLabel(summary + "，\(scope)，最近 \(seconds/60) 分钟")
-        let time = data.last?.time ?? 0
-        points = data.history.map { s in
-            OMPoint(
-                age: max(0, time - s.time), user: s.cpu?.user ?? -1, system: s.cpu?.system ?? -1,
-                down: s.network?.down ?? -1, up: s.network?.up ?? -1,
-                memory: s.memory?.fraction ?? -1, starts_segment: s.startsSegment ? 1 : 0)
-        }
-        if let m = data.last?.memory {
-            memory = OMMemory(
-                total: m.total, app: m.app, wired: m.wired, compressed: m.compressed,
-                swap_used: m.swap.map(Int64.init) ?? -1, pressure: m.pressure.rawValue)
-        } else {
-            memory = OMMemory()
-        }
-        let loads = data.last?.cpu?.cores
-        let count = loads?.count ?? data.clocks.count
-        cores = (0..<count).map { index in
-            let clock = data.clocks.count == count ? data.clocks[index] : nil
-            return OMCore(
-                load: loads?[index] ?? -1, ghz: clock?.ghz ?? -1,
-                active_ticks: clock?.activeTicks ?? 0, kind: clock?.kind.rawValue ?? 0)
-        }
-        drawFrame()
+        requestFrame()
     }
 
     private func drawFrame() {
+        cancelPendingFrame()
         guard active else { return }
         guard let panel else {
             warning.isHidden = false
             return
         }
-        var frame = OMFrame()
-        let status = points.withUnsafeBufferPointer { history in
-            cores.withUnsafeBufferPointer { values in
-                processes.withUnsafeBufferPointer { rows in
-                    scope.withCString { name in
-                        var input = OMInput(
-                            points: history.baseAddress, cores: values.baseAddress, interface_name: name,
-                            processes: rows.baseAddress, memory: memory, process_count: UInt32(rows.count),
-                            readable: readable, process_total: processTotal,
-                            count: UInt32(history.count), core_count: UInt32(values.count),
-                            interface_bytes: UInt32(scope.utf8.count),
-                            window_seconds: UInt32(duration), paused: paused ? 1 : 0,
-                            page: page.rawValue,
-                            light: effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua ? 1 : 0,
-                            hover_x: Float(pointer.x), hover_y: Float(pointer.y))
-                        return om_render(panel, &input, &frame)
-                    }
-                }
-            }
-        }
+        let start = frameTimes == nil ? 0 : SystemSensors.time
+        defer { frameTimes?.append((SystemSensors.time - start) * 1000) }
         frameCount += 1
-        guard status == 0, let pixels = frame.pixels, Int(frame.width) == Int(OM_WIDTH) * screenScale,
-            Int(frame.height) == Int(OM_HEIGHT) * screenScale
+        let light = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
+        guard
+            let cg = content.render(
+                on: panel, scale: screenScale, page: page.rawValue, pointer: pointer,
+                light: light, previous: image)
         else {
             releasePanel()
             warning.isHidden = false
@@ -192,18 +159,7 @@ final class Surface: NSView {
             layer?.contents = nil
             return
         }
-        guard frame.changed != 0 || image == nil else { return }
-        let w = Int(frame.width)
-        let h = Int(frame.height)
-        let data = Data(bytes: pixels, count: w * h * 4)
-        let format = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-            let provider = CGDataProvider(data: data as CFData),
-            let cg = CGImage(
-                width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: space,
-                bitmapInfo: CGBitmapInfo(rawValue: format), provider: provider, decode: nil,
-                shouldInterpolate: false, intent: .defaultIntent)
-        else { return }
+        guard cg !== image else { return }
         warning.isHidden = true
         image = cg
         CATransaction.begin()
@@ -225,21 +181,15 @@ final class Surface: NSView {
     private func hit(_ point: NSPoint) -> Int32 {
         om_action(Float(point.x), Float(point.y), page.rawValue)
     }
-    override func mouseMoved(with event: NSEvent) {
-        let p = point(event)
-        let current = hit(p)
-        let previous = hit(pointer)
-        let inspect = current == OM_INSPECT
-        (inspect || current == OM_NONE ? NSCursor.arrow : NSCursor.pointingHand).set()
-        let update = current != previous || inspect || current == OM_CPU
-        pointer = p
-        if update { drawFrame() }
+    private func movePointer(to point: NSPoint) {
+        let action = hit(point)
+        (action == OM_INSPECT || action == OM_NONE ? NSCursor.arrow : NSCursor.pointingHand).set()
+        pointer = point
+        if om_hover_changed(panel, Float(point.x), Float(point.y)) != 0 { drawFrame() }
     }
-    override func mouseExited(with event: NSEvent) {
-        pointer = NSPoint(x: -1, y: -1)
-        NSCursor.arrow.set()
-        drawFrame()
-    }
+
+    override func mouseMoved(with event: NSEvent) { movePointer(to: point(event)) }
+    override func mouseExited(with event: NSEvent) { movePointer(to: NSPoint(x: -1, y: -1)) }
     override func mouseDown(with event: NSEvent) {
         let p = point(event)
         pressed = hit(p)
@@ -255,6 +205,7 @@ final class Surface: NSView {
         switch event.charactersIgnoringModifiers {
         case "1": action?(Int32(OM_MINUTE))
         case "5": action?(Int32(OM_FIVE))
+        case "n", "N": if !event.isARepeat { action?(Int32(OM_NETWORK)) }
         case "m", "M": if !event.isARepeat { action?(Int32(OM_MEMORY)) }
         case "c", "C": if !event.isARepeat { action?(Int32(OM_CPU)) }
         case " ": if !event.isARepeat { action?(Int32(OM_PAUSE)) }

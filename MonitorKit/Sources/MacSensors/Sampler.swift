@@ -11,6 +11,8 @@ public final class Sampler: @unchecked Sendable {
     private var generation = 0
     private var interfaces = [String]()
     private var monitor = Monitor()
+    private var networkScanner: NetworkProcessScanner?
+    private var latestNetwork: [String: Traffic]?
     private var frequencyReader: CPUFrequencyReader?
     private var clocks: [CoreClock]?
 
@@ -21,22 +23,19 @@ public final class Sampler: @unchecked Sendable {
         timer.activate()
     }
 
-    public func configure(_ policy: SamplingPolicy, generation: Int, cpuDetail: Bool = false) {
+    public enum Detail: Sendable {
+        case none
+        case cpu
+        case network(@Sendable (ProcessRanking) -> Void)
+    }
+
+    public func configure(_ policy: SamplingPolicy, generation: Int, detail: Detail = .none) {
         queue.async { [self] in
             self.generation = generation
             monitor.select(policy.scope)
             let previous = period
             period = policy.interval
-            if !cpuDetail {
-                frequencyReader = nil
-                clocks = nil
-            } else if period == nil {
-                frequencyReader = nil
-                if clocks == nil { clocks = CPUFrequencyReader.baseline }
-            } else if clocks == nil || previous == nil {
-                clocks = CPUFrequencyReader.baseline
-                frequencyReader = CPUFrequencyReader()
-            }
+            configureDetails(detail, scope: policy.scope, resuming: previous == nil)
             if previous == nil, period != nil {
                 monitor.reset()
                 sample()
@@ -46,6 +45,36 @@ public final class Sampler: @unchecked Sendable {
             }
             if previous != period { schedule() }
         }
+    }
+
+    private func configureDetails(_ detail: Detail, scope: InterfaceScope, resuming: Bool) {
+        if case .cpu = detail {
+            if clocks == nil || resuming { clocks = CPUFrequencyReader.baseline }
+            if period == nil {
+                frequencyReader = nil
+            } else if frequencyReader == nil {
+                frequencyReader = CPUFrequencyReader()
+            }
+        } else {
+            frequencyReader = nil
+            clocks = nil
+        }
+
+        guard case .network(let publish) = detail, period != nil else {
+            networkScanner = nil
+            return
+        }
+        // A new interval changes the recipient generation, not the identity of the flows.
+        if let networkScanner, networkScanner.scope == scope {
+            networkScanner.publish = publish
+            return
+        }
+        networkScanner = NetworkProcessScanner(queue: queue, scope: scope, publish: publish)
+        guard let networkScanner else {
+            publish(.unavailable)
+            return
+        }
+        if !resuming { networkScanner.read(latestNetwork) }
     }
 
     private func schedule() {
@@ -69,14 +98,19 @@ public final class Sampler: @unchecked Sendable {
             let readings = frequencyReader.read()
             clocks = monitor.history.last?.startsSegment == true ? CPUFrequencyReader.baseline : readings
         }
-        interfaces = network?.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending } ?? []
+        if network?.keys != latestNetwork?.keys {
+            interfaces = network?.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending } ?? []
+        }
+        latestNetwork = network
+        networkScanner?.read(network)
         publish()
     }
 
     private func publish() {
         sink.yield(
             Snapshot(
-                history: monitor.history, interfaces: interfaces, generation: generation, clocks: clocks ?? []))
+                history: monitor.history, interfaces: interfaces, generation: generation, clocks: clocks ?? [],
+                totals: monitor.totals))
     }
 
     deinit {

@@ -124,6 +124,10 @@ impl Dashboard {
         );
     }
 
+    pub(super) fn memory_at<'a>(&self, samples: &'a [Point], x: f32) -> Option<&'a Point> {
+        closest(samples, ((RIGHT - x) / SPAN) as f64 * self.seconds as f64)
+    }
+
     pub(super) fn memory_history(&self, p: &mut Painter<'_>, samples: &[Point], c: &Palette) {
         card(p, 232., 351., c);
         heading(p, 232., IconName::Clock, "使用率历史", c.purple, c);
@@ -146,8 +150,7 @@ impl Dashboard {
         }
         let over = inspectable(self.hover.0, self.hover.1, self.page);
         let selected = if over {
-            let age = ((RIGHT - self.hover.0) / SPAN) as f64 * self.seconds as f64;
-            closest(samples, age)
+            self.memory_at(samples, self.hover.0)
         } else {
             samples.last()
         };

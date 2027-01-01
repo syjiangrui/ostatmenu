@@ -69,13 +69,19 @@ final class MonitorTests: XCTestCase {
             "en1": link(a + 5_000_000, 507), "en4": link(253, 504), "lo0": link(999, 333),
             "utun5": link(5_000_000, 100), "awdl0": link(500, 700),
         ]
-        let both = try XCTUnwrap(InterfaceScope.automatic.difference(now, from: old, seconds: 2.5))
+        func rates(_ scope: InterfaceScope) -> Rates? {
+            var session = SessionTraffic()
+            session.scope = scope
+            XCTAssertNil(session.record(old, elapsed: 0))
+            return session.record(now, elapsed: 2.5)
+        }
+        let both = try XCTUnwrap(rates(.automatic))
         XCTAssertEqual(both.down, 2_000_100)
         XCTAssertEqual(both.up, 400)
-        let tunnel = try XCTUnwrap(InterfaceScope.named("utun5").difference(now, from: old, seconds: 2.5))
+        let tunnel = try XCTUnwrap(rates(.named("utun5")))
         XCTAssertEqual(tunnel.up, 40)
         XCTAssertEqual(tunnel.down, 2_000_000)
-        XCTAssertNil(InterfaceScope.named("en0").difference(now, from: old, seconds: 2.5))
+        XCTAssertNil(rates(.named("en0")))
     }
     func testReconnectResetAndIdle() {
         var m = Monitor()

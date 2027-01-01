@@ -1,5 +1,26 @@
 use super::*;
 
+impl crate::Process {
+    pub(super) fn draw_name(&self, p: &mut Painter<'_>, y: f32, width: f32, c: &Palette) {
+        let len = self
+            .name
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(self.name.len());
+        let mut name = String::from_utf8_lossy(&self.name[..len]);
+        let f = font(12.);
+        if p.measure(f, &name) > width {
+            let limit = width - p.measure(f, "…");
+            let name = name.to_mut();
+            while !name.is_empty() && p.measure(f, name) > limit {
+                name.pop();
+            }
+            name.push('…');
+        }
+        p.text(f, (LEFT, y), &name, c.ink);
+    }
+}
+
 impl Dashboard {
     pub(super) fn process_list(&self, p: &mut Painter<'_>, c: &Palette) {
         let cpu = self.page == Page::Cpu;
@@ -29,20 +50,7 @@ impl Dashboard {
             if i != 0 {
                 p.line((LEFT, y - 6.5), (RIGHT, y - 6.5), 0.5, c.rule);
             }
-            let len = proc
-                .name
-                .iter()
-                .position(|&b| b == 0)
-                .unwrap_or(proc.name.len());
-            let mut name = String::from_utf8_lossy(&proc.name[..len]).into_owned();
-            let f = font(12.);
-            if p.measure(f, &name) > 140. {
-                while p.measure(f, &name) > 128. {
-                    name.pop();
-                }
-                name.push('…');
-            }
-            p.text(f, (LEFT, y + 1.), &name, c.ink);
+            proc.draw_name(p, y + 1., 140., c);
             right(
                 p,
                 font(10.5),

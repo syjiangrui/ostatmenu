@@ -101,12 +101,24 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applyPolicy() {
         generation += 1
-        sampler.configure(policy, generation: generation, cpuDetail: surface.page == .cpu)
-        updateProcessMonitoring()
+        let detail: Sampler.Detail
+        switch surface.page {
+        case .overview, .memory: detail = .none
+        case .cpu: detail = .cpu
+        case .network:
+            detail = .network { [weak self, generation] list in
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == generation else { return }
+                    self.surface.setProcesses(list)
+                }
+            }
+        }
+        sampler.configure(policy, generation: generation, detail: detail)
+        updateLocalProcessScan()
     }
 
-    private func updateProcessMonitoring() {
-        guard surface.page != .overview, policy.interval != nil else {
+    private func updateLocalProcessScan() {
+        guard surface.page == .cpu || surface.page == .memory, policy.interval != nil else {
             processTask?.cancel()
             processTask = nil
             return
@@ -170,19 +182,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let display = StatusDisplay(
             mode: mode, style: cpuStyle, snapshot: latest, paused: policy.paused,
             memoryStyle: memoryStyle, fallbackCoreCount: lastDisplay?.coreBars?.loads.count)
+        let summary = display.summary
         if let button = item?.button {
             if lastDisplay?.itemLength != display.itemLength { item?.length = display.itemLength }
             if lastDisplay?.drawsSameImage(as: display) != true { button.image = display.image() }
-            if lastDisplay?.summary != display.summary {
-                button.toolTip = display.summary + "\n单击查看历史，右键打开设置"
-                button.setAccessibilityValue(display.summary)
-                button.image?.accessibilityDescription = display.summary
+            if lastDisplay?.summary != summary {
+                button.toolTip = summary + "\n单击查看历史，右键打开设置"
+                button.setAccessibilityValue(summary)
+                button.image?.accessibilityDescription = summary
             }
             lastDisplay = display
         }
         if surface.active {
             surface.present(
-                latest, seconds: seconds, scope: interfaceLabel, paused: policy.paused, summary: display.summary
+                latest, seconds: seconds, scope: interfaceLabel, paused: policy.paused, summary: summary
             )
         }
     }
@@ -252,6 +265,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             seconds = Int(value) == OM_MINUTE ? 60 : 300
             save()
             update()
+        case OM_NETWORK: navigate(to: .network)
         case OM_MEMORY: navigate(to: .memory)
         case OM_CPU: navigate(to: .cpu)
         case OM_BACK: navigate(to: .overview)

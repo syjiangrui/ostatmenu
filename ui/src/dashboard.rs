@@ -1,5 +1,6 @@
 mod cpu;
 mod memory;
+mod network;
 mod processes;
 #[cfg(test)]
 mod tests;
@@ -14,6 +15,8 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 const LEFT: f32 = 24.;
 const RIGHT: f32 = 344.;
 const SPAN: f32 = RIGHT - LEFT;
+const SHORT_COLUMNS: usize = 60;
+const LONG_COLUMNS: usize = 76;
 const NET: (f32, f32) = (113., 170.);
 const CPU: (f32, f32) = (435., 482.);
 const CORES: (f32, f32) = (533., 563.);
@@ -23,7 +26,7 @@ pub(super) fn inspectable(x: f32, y: f32, page: Page) -> bool {
     let bands: &[_] = match page {
         Page::Memory => &[MEMORY],
         Page::Cpu => &[cpu::HISTORY, cpu::GROUPS],
-        Page::Overview => &[NET],
+        Page::Overview | Page::Network => &[NET],
     };
     (LEFT..=RIGHT).contains(&x) && bands.iter().any(|&(t, b)| (t..=b).contains(&y))
 }
@@ -133,22 +136,26 @@ fn trace(p: &mut Painter<'_>, points: &[(f32, f32)], baseline: f32, extent: f32,
     );
 }
 fn rate(v: f64) -> (String, &'static str) {
+    decimal(v, &["B/s", "KB/s", "MB/s", "GB/s", "TB/s"], 1)
+}
+fn decimal(v: f64, units: &[&'static str], small_digits: usize) -> (String, &'static str) {
     if !v.is_finite() || v < 0. {
         return ("—".into(), "");
     }
-    let units = ["B/s", "KB/s", "MB/s", "GB/s", "TB/s"];
     let mut n = v;
     let mut i = 0;
     while n >= 999.5 && i < units.len() - 1 {
         n /= 1000.;
         i += 1;
     }
-    let number = if n >= 99.95 || i == 0 {
-        format!("{n:.0}")
+    let digits = if n >= 99.95 || i == 0 {
+        0
+    } else if n >= 9.995 {
+        1
     } else {
-        format!("{n:.1}")
+        small_digits
     };
-    (number, units[i])
+    (format!("{n:.digits$}"), units[i])
 }
 fn pct(v: f64) -> String {
     if (0.0..=1.0).contains(&v) {
@@ -207,7 +214,54 @@ fn bins(samples: &[Point], seconds: u32, cols: &mut [Column]) {
     }
 }
 
+// Rendering and pointer invalidation must select the same column, including
+// the oldest at the left edge. Index zero is the most recent interval.
+fn column_at((x, y): (f32, f32), (top, bottom): (f32, f32), count: usize) -> Option<usize> {
+    if !(LEFT..=RIGHT).contains(&x) || !(top..=bottom).contains(&y) {
+        return None;
+    }
+    Some((((RIGHT - x) / (SPAN / count as f32)) as usize).min(count - 1))
+}
+
 impl Dashboard {
+    fn samples(&self) -> &[Point] {
+        &self.points[self.points.partition_point(|s| s.age > self.seconds as f64)..]
+    }
+
+    fn column_count(&self) -> usize {
+        if self.seconds == 60 {
+            SHORT_COLUMNS
+        } else {
+            LONG_COLUMNS
+        }
+    }
+
+    pub(super) fn hover_changed(&self, next: (f32, f32)) -> bool {
+        let prev = self.hover;
+        let action = hit(next.0, next.1, self.page);
+        if action != hit(prev.0, prev.1, self.page) {
+            return true;
+        }
+        let moved = |bounds| {
+            column_at(next, bounds, self.column_count())
+                != column_at(prev, bounds, self.column_count())
+        };
+        match (self.page, action) {
+            (Page::Overview, Action::Network) | (Page::Network, Action::Inspect) => moved(NET),
+            (Page::Overview, Action::Cpu) => moved(CPU) || self.core_at(next) != self.core_at(prev),
+            (Page::Memory, Action::Inspect) => {
+                let samples = self.samples();
+                let age = |x| self.memory_at(samples, x).map(|s| s.age);
+                age(next.0) != age(prev.0)
+            }
+            (Page::Cpu, Action::Inspect) => {
+                moved(cpu::HISTORY)
+                    || ((cpu::GROUPS.0..=cpu::GROUPS.1).contains(&next.1) && next != prev)
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn draw(&self, p: &mut Painter<'_>) {
         let (w, h) = p.size();
         let c = Palette::new(self.light);
@@ -215,24 +269,29 @@ impl Dashboard {
         p.opaque();
         let over = hit(self.hover.0, self.hover.1, self.page);
         self.header(p, over, &c);
-        let samples = &self.points[self.points.partition_point(|s| s.age > self.seconds as f64)..];
+        let samples = self.samples();
         if self.page == Page::Memory {
             self.memory_card(p, 48., false, &c);
             self.memory_history(p, samples, &c);
             self.process_list(p, &c);
+            return;
+        }
+        let mut storage = [Column::default(); LONG_COLUMNS];
+        let cols = &mut storage[..self.column_count()];
+        bins(samples, self.seconds, cols);
+        if self.page == Page::Cpu {
+            self.cpu_history(p, samples, cols, &c);
+            self.core_groups(p, &c);
+            self.process_list(p, &c);
+            return;
+        }
+        self.traffic(p, samples, cols, &c);
+        if self.page == Page::Network {
+            self.session_traffic(p, &c);
+            self.network_processes(p, &c);
         } else {
-            let mut storage = [Column::default(); 76];
-            let cols = &mut storage[..if self.seconds == 60 { 60 } else { 76 }];
-            bins(samples, self.seconds, cols);
-            if self.page == Page::Cpu {
-                self.cpu_history(p, samples, cols, &c);
-                self.core_groups(p, &c);
-                self.process_list(p, &c);
-            } else {
-                self.traffic(p, samples, cols, &c);
-                self.memory_card(p, 210., over == Action::Memory, &c);
-                self.cpu_overview(p, samples, cols, &c);
-            }
+            self.memory_card(p, 210., over == Action::Memory, &c);
+            self.cpu_overview(p, samples, cols, &c);
         }
     }
 
@@ -313,14 +372,9 @@ impl Dashboard {
         );
     }
 
-    fn hovered<'a>(&self, cols: &'a [Column], (top, bottom): (f32, f32)) -> Option<Hover<'a>> {
-        let (x, y) = self.hover;
-        if !(LEFT..=RIGHT).contains(&x) || !(top..=bottom).contains(&y) {
-            return None;
-        }
-        // Column zero is the rightmost (newest). The left edge belongs to the oldest.
+    fn hovered<'a>(&self, cols: &'a [Column], bounds: (f32, f32)) -> Option<Hover<'a>> {
+        let i = column_at(self.hover, bounds, cols.len())?;
         let step = SPAN / cols.len() as f32;
-        let i = (((RIGHT - x) / step) as usize).min(cols.len() - 1);
         let span = self.seconds as f64 / cols.len() as f64;
         let start = i as f64 * span;
         let end = (i + 1) as f64 * span;
@@ -343,87 +397,5 @@ impl Dashboard {
         let span = p.measure(font(11.5), label) * 0.5 + 9.;
         p.rect(Rect::new(x - span, y - 11., 2. * span, 22.), c.card);
         center(p, font(11.5), x, y - 8., label, c.dim);
-    }
-
-    fn traffic(&self, p: &mut Painter<'_>, samples: &[Point], cols: &[Column], c: &Palette) {
-        card(p, 48., 202., c);
-        heading(p, 48., IconName::Globe, "网络", c.blue, c);
-        let hover = self.hovered(cols, NET);
-        let (up, down) = match &hover {
-            Some(h) => h.column.net.values(),
-            None => samples.last().map(|s| (s.up, s.down)),
-        }
-        .unwrap_or((-1., -1.));
-        let interface_color = if hit(self.hover.0, self.hover.1, self.page) == Action::Interfaces {
-            c.blue
-        } else {
-            c.sub
-        };
-        right(
-            p,
-            font(11.5),
-            RIGHT - 17.,
-            60.,
-            &self.network,
-            interface_color,
-        );
-        p.icon(
-            IconName::ChevronDown,
-            Rect::new(RIGHT - 14., 60., 15., 15.),
-            interface_color,
-        );
-        for (x, icon, label, value, color) in [
-            (LEFT, IconName::ArrowUp, "上传", up, c.purple),
-            (194., IconName::ArrowDown, "下载", down, c.blue),
-        ] {
-            let (number, unit) = rate(value);
-            p.icon(icon, Rect::new(x - 2., 84., 17., 17.), color);
-            p.text(font(11.5), (x + 17., 85.), label, c.sub);
-            p.text(bold(21.), (x + 46., 77.), &number, c.ink);
-            p.text(
-                font(11.),
-                (x + 50. + p.measure(bold(21.), &number), 88.),
-                unit,
-                c.dim,
-            );
-        }
-        p.line((184., 82.), (184., 102.), 0.75, c.edge);
-        grid(p, NET, c);
-        let peak = samples.iter().fold(0.0_f64, |m, v| m.max(v.down).max(v.up));
-        let mid = (NET.0 + NET.1) / 2.;
-        let step = SPAN / cols.len() as f32;
-        for (direction, color) in [(-1., c.purple), (1., c.blue)] {
-            let mut points = Vec::with_capacity(cols.len());
-            let base = mid + direction;
-            let edge = mid + direction * ((NET.1 - NET.0) * 0.5 - 1.);
-            for (i, col) in cols.iter().enumerate().rev() {
-                if let Some((up, down)) = col.net.values() {
-                    let value = if direction < 0. { up } else { down };
-                    points.push((
-                        RIGHT - step * (i as f32 + 0.5),
-                        base + (edge - base) * (value / peak.max(1.)) as f32,
-                    ));
-                } else if !points.is_empty() {
-                    trace(p, &points, base, edge, color);
-                    points.clear();
-                }
-            }
-            trace(p, &points, base, edge, color);
-        }
-        p.line((LEFT, mid), (RIGHT, mid), 0.5, c.track);
-        let caption = if let Some(h) = hover {
-            p.line((h.center, NET.0), (h.center, NET.1), 1., c.sub);
-            dot(p, h.center, mid, 2.5, c.ink);
-            h.range
-        } else if peak > 0. {
-            let (v, u) = rate(peak);
-            format!("峰值  {v} {u}")
-        } else {
-            String::new()
-        };
-        if !cols.iter().any(|col| col.net.seconds > 0.) {
-            self.pending(p, NET, "等待网络样本", c);
-        }
-        self.axis(p, 178., &caption, c);
     }
 }

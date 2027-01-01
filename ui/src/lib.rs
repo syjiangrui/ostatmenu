@@ -33,6 +33,7 @@ struct Memory {
 #[repr(C)]
 struct Process {
     value: f64,
+    upload: f64,
     pid: i32,
     name: [u8; 128],
 }
@@ -52,6 +53,7 @@ enum Page {
     Overview,
     Memory,
     Cpu,
+    Network,
 }
 
 impl From<u32> for Page {
@@ -59,6 +61,7 @@ impl From<u32> for Page {
         match raw {
             1 => Self::Memory,
             2 => Self::Cpu,
+            3 => Self::Network,
             _ => Self::Overview,
         }
     }
@@ -69,10 +72,12 @@ struct Dashboard {
     points: Vec<Point>,
     cores: Vec<Core>,
     network: String,
+    totals: Option<(u64, u64)>, // Upload and download bytes.
     memory: Memory,
     processes: Vec<Process>,
     readable: u32,
     process_total: i32,
+    app_traffic: bool,
     page: Page,
     seconds: u32,
     paused: bool,
@@ -101,6 +106,7 @@ enum Action {
     Memory,
     Cpu,
     Back,
+    Network,
 }
 
 fn hit(x: f32, y: f32, page: Page) -> Action {
@@ -114,8 +120,14 @@ fn hit(x: f32, y: f32, page: Page) -> Action {
             _ => Action::None,
         };
     }
-    if page == Page::Overview && (185.0..358.0).contains(&x) && (48.0..82.0).contains(&y) {
+    if matches!(page, Page::Overview | Page::Network)
+        && (185.0..358.0).contains(&x)
+        && (48.0..82.0).contains(&y)
+    {
         return Action::Interfaces;
+    }
+    if page == Page::Overview && (10.0..358.0).contains(&x) && (48.0..202.0).contains(&y) {
+        return Action::Network;
     }
     if page == Page::Overview && (10.0..358.0).contains(&x) && (210.0..386.0).contains(&y) {
         return Action::Memory;

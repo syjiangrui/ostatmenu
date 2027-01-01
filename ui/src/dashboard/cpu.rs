@@ -140,6 +140,14 @@ impl Dashboard {
         }
     }
 
+    pub(super) fn core_at(&self, (x, y): (f32, f32)) -> Option<usize> {
+        let n = self.cores.len();
+        if n == 0 || !(LEFT..=RIGHT).contains(&x) || !(CORES.0..=CORES.1).contains(&y) {
+            return None;
+        }
+        Some((((x - LEFT) / (SPAN / n as f32)) as usize).min(n - 1))
+    }
+
     pub(super) fn cpu_overview(
         &self,
         p: &mut Painter<'_>,
@@ -156,10 +164,8 @@ impl Dashboard {
             return;
         }
         let step = SPAN / n as f32;
-        let hot =
-            (LEFT..=RIGHT).contains(&self.hover.0) && (CORES.0..=CORES.1).contains(&self.hover.1);
-        let idx = (((self.hover.0 - LEFT) / step) as usize).min(n - 1);
-        let caption = if hot {
+        let selected = self.core_at(self.hover);
+        let caption = if let Some(idx) = selected {
             format!("核心 {}    {}", idx + 1, pct(self.cores[idx].load))
         } else {
             format!("{n} 核")
@@ -170,12 +176,12 @@ impl Dashboard {
             RIGHT,
             520.,
             &caption,
-            if hot { c.ink } else { c.dim },
+            if selected.is_some() { c.ink } else { c.dim },
         );
         for (i, core) in self.cores.iter().enumerate() {
             let v = core.load;
             let x = LEFT + (i as f32 + 0.5) * step;
-            let color = if hot && idx == i {
+            let color = if selected == Some(i) {
                 c.ink
             } else if v > 0.8 {
                 c.purple

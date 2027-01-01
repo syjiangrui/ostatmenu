@@ -40,7 +40,7 @@
   <g transform="translate(782 132)">
     <rect class="box" width="272" height="116" rx="12"/>
     <text class="label" x="20" y="34">快照与历史</text>
-    <text class="body" x="20" y="66">单写入者，保留最近 5 分钟</text>
+    <text class="body" x="20" y="66">5 分钟历史与本次累计流量</text>
     <text class="body" x="20" y="91">只发布最新一份不可变快照</text>
   </g>
   <rect x="24" y="322" width="1052" height="198" rx="17" fill="#E8EFFB"/>
@@ -70,5 +70,5 @@
     <text class="body" x="20" y="91" style="fill:#D4E6FF">绘制图表，返回用户操作</text>
   </g>
   <circle cx="42" cy="552" r="5" fill="#25846E"/>
-  <text class="body" x="57" y="558">收起后只更新菜单栏。CPU 详情按需读取频率，两种详情页按需获取进程排行。睡眠时暂停采样，唤醒后重新建立基线。</text>
+  <text class="body" x="57" y="558">收起后只更新菜单栏。CPU 详情按需读取频率，三个详情页按需获取进程排行。睡眠时暂停采样，唤醒后重新建立基线。</text>
 </svg>

@@ -35,48 +35,6 @@ public struct Load: Equatable, Sendable {
     }
 }
 
-public struct Traffic: Equatable, Sendable {
-    public let index: UInt32
-    public let received, sent: UInt64
-    public init(index: UInt32, received: UInt64, sent: UInt64) {
-        self.index = index
-        self.received = received
-        self.sent = sent
-    }
-}
-
-public struct Rates: Equatable, Sendable {
-    public let down, up: Double  // Decimal bytes per second.
-}
-
-public enum InterfaceScope: Equatable, Sendable {
-    case automatic
-    case named(String)
-
-    public func includes(_ name: String) -> Bool {
-        switch self {
-        case .automatic:
-            return name.hasPrefix("en") && name.count > 2 && name.dropFirst(2).allSatisfy(\.isNumber)
-        case .named(let id): return id == name
-        }
-    }
-
-    func difference(_ current: [String: Traffic], from old: [String: Traffic], seconds: Double) -> Rates? {
-        var rx = 0.0
-        var tx = 0.0
-        var matched = false
-        for (name, b) in current where includes(name) {
-            guard let a = old[name], a.index == b.index,
-                b.received >= a.received, b.sent >= a.sent
-            else { continue }
-            rx += Double(b.received - a.received)
-            tx += Double(b.sent - a.sent)
-            matched = true
-        }
-        return matched ? Rates(down: rx / seconds, up: tx / seconds) : nil
-    }
-}
-
 public struct Sample: Equatable, Sendable {
     public let time: Double
     public let cpu: Load?
@@ -96,14 +54,17 @@ public struct Sample: Equatable, Sendable {
 
 public struct Snapshot: Sendable {
     public let history: [Sample]
+    public let totals: Transfer?
     public let interfaces: [String]
     public let clocks: [CoreClock]
     public let generation: Int
     public var last: Sample? { history.last }
     public init(
-        history: [Sample] = [], interfaces: [String] = [], generation: Int = 0, clocks: [CoreClock] = []
+        history: [Sample] = [], interfaces: [String] = [], generation: Int = 0, clocks: [CoreClock] = [],
+        totals: Transfer? = nil
     ) {
         self.history = history
+        self.totals = totals
         self.interfaces = interfaces
         self.clocks = clocks
         self.generation = generation
@@ -113,22 +74,21 @@ public struct Snapshot: Sendable {
 // Only the sampling task mutates this store. Each sensor can independently lose its baseline.
 public struct Monitor: Sendable {
     private var ticks: [Ticks]?
-    private var counters: [String: Traffic]?
+    private var traffic = SessionTraffic()
     private var previousInterval: Double = 0
-    private var scope: InterfaceScope = .automatic
+    public var totals: Transfer? { traffic.totals }
     public private(set) var history = [Sample]()
     public init() {}
 
     public mutating func reset() {
-        counters = nil
+        traffic.resetBaseline()
         ticks = nil
         previousInterval = 0
     }
 
     public mutating func select(_ selection: InterfaceScope) {
-        guard selection != scope else { return }
-        scope = selection
-        counters = nil
+        guard selection != traffic.scope else { return }
+        traffic.scope = selection
         history = history.map {
             Sample(time: $0.time, cpu: $0.cpu, network: nil, memory: $0.memory, startsSegment: $0.startsSegment)
         }
@@ -144,9 +104,7 @@ public struct Monitor: Sendable {
             if elapsed <= 0 { history.removeAll(keepingCapacity: true) }
         }
         let load = cpu.flatMap { now in ticks.flatMap { Load.difference(now, from: $0) } }
-        let rates = network.flatMap { now in
-            counters.flatMap { scope.difference(now, from: $0, seconds: elapsed) }
-        }
+        let rates = traffic.record(network, elapsed: elapsed)
         history.append(
             Sample(
                 time: time, cpu: load, network: rates, memory: memory,
@@ -154,7 +112,6 @@ public struct Monitor: Sendable {
         while history.count > 301 || (history.first?.time ?? time) < time - 300 { history.removeFirst() }
         previousInterval = interval
         ticks = cpu
-        counters = network
     }
 }
 

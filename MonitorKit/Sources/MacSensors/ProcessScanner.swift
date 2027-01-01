@@ -5,10 +5,14 @@ public struct ProcessRanking: Sendable {
     public struct Row: Sendable {
         public let pid: pid_t
         public let name: String
-        public let value: Double  // Memory bytes or percentage of one logical CPU.
+        public let value: Double  // Memory bytes, % of one logical CPU, or download B/s.
+        public var upload: Double = 0  // B/s on the network page.
     }
     public let rows: [Row]
     public let readable, total: Int
+    public var appTraffic = false
+
+    static let unavailable = ProcessRanking(rows: [], readable: 0, total: -2)
 }
 
 // Only alive while a detail page is visible. The first CPU scan seeds the

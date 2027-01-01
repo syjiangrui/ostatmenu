@@ -109,7 +109,10 @@ fn controls_and_graphs_do_not_overlap() {
     assert!(hit(70., 300., Page::Overview) == Action::Memory);
     assert!(hit(70., 300., Page::Memory) == Action::Inspect);
     assert!(hit(54., 22., Page::Memory) == Action::Back);
-    assert!(hit(259., 121., Page::Overview) == Action::Inspect);
+    assert!(hit(259., 121., Page::Overview) == Action::Network);
+    assert!(hit(259., 121., Page::Network) == Action::Inspect);
+    assert!(hit(258., 65., Page::Network) == Action::Interfaces);
+    assert!(hit(54., 22., Page::Network) == Action::Back);
     assert!(hit(54., 22., Page::Cpu) == Action::Back);
     for y in [100., 244., 312.] {
         assert!(hit(259., y, Page::Cpu) == Action::Inspect);
@@ -117,7 +120,10 @@ fn controls_and_graphs_do_not_overlap() {
     for y in [410., 451., 512., 550.] {
         assert!(hit(259., y, Page::Overview) == Action::Cpu);
     }
-    for y in [90., 187., 204.] {
+    for y in [90., 187.] {
+        assert!(hit(259., y, Page::Overview) == Action::Network);
+    }
+    for y in [204., 388.] {
         assert!(hit(259., y, Page::Overview) == Action::None);
     }
 }
@@ -156,4 +162,55 @@ fn columns_weight_elapsed_time_and_keep_missing_network_separate() {
     assert_eq!(cols[0].cpu.values(), Some((0.35, 0.325)));
     assert_eq!(cols[1].cpu.values(), Some((0.5, 0.25)));
     assert_eq!(cols[1].cpu.seconds, 1.);
+}
+#[test]
+fn hover_repaints_only_when_the_displayed_column_changes() {
+    for (page, y) in [
+        (Page::Overview, NET.0),
+        (Page::Overview, CPU.0),
+        (Page::Network, NET.1),
+        (Page::Cpu, cpu::HISTORY.0),
+    ] {
+        for (seconds, count) in [(60, 60), (300, 76)] {
+            let mut d = Dashboard {
+                page,
+                seconds,
+                hover: (-1., -1.),
+                ..Default::default()
+            };
+            let mut draws = 0;
+            for x in 24..=344 {
+                let next = (x as f32, y);
+                if d.hover_changed(next) {
+                    d.hover = next;
+                    draws += 1;
+                }
+            }
+            assert_eq!(draws, count);
+            assert!(d.hover_changed((RIGHT, y - 60.)));
+        }
+    }
+}
+
+#[test]
+fn hover_keeps_controls_cores_and_memory_samples_distinct() {
+    let mut d = Dashboard {
+        seconds: 60,
+        cores: vec![crate::Core::default(); 4],
+        hover: (70., 65.),
+        ..Default::default()
+    };
+    assert!(!d.hover_changed((79., 70.)));
+    assert!(d.hover_changed((300., 65.)));
+    assert!(d.hover_changed((70., NET.0)));
+    d.hover = (LEFT, CORES.0);
+    assert!(!d.hover_changed((100., CORES.1)));
+    assert!(d.hover_changed((110., CORES.0)));
+    assert!(d.hover_changed((110., CPU.0)));
+    d.page = Page::Memory;
+    d.hover = (RIGHT, MEMORY.0);
+    d.points = vec![sample(3., 0.), sample(0., 0.)];
+    assert!(!d.hover_changed((RIGHT - 5., MEMORY.1)));
+    assert!(d.hover_changed((RIGHT - 11., MEMORY.0)));
+    assert!(d.hover_changed((RIGHT, MEMORY.0 - 1.)));
 }

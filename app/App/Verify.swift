@@ -34,6 +34,10 @@ extension Controller {
             check(false, "status button absent")
             return
         }
+        if CommandLine.arguments.contains("--profile") {
+            await profile(button, check: check)
+            return
+        }
         // Keep the verification-only status item visible, but don't mix user
         // clicks with a closed-panel measurement. Restore its action before testing it.
         let action = button.action
@@ -111,6 +115,68 @@ extension Controller {
                 }
             }
         }
+        let totals = latest.totals
+        click(70, 65)
+        check(surface.page == .network, "network details")
+        await sleep(2.3)
+        check(surface.processTotal != -1 && surface.image != nil, "network ranking delivered")
+        if CommandLine.arguments.contains("--require-network") {
+            check(surface.processTotal >= 0 && latest.totals != nil, "network statistics")
+        }
+        emit(
+            "Network details: ranking available=\(surface.processTotal >= 0), totals available=\(latest.totals != nil)"
+        )
+        click(289, 24)
+        check(seconds == 300 && surface.page == .network, "five minute network history")
+        if let totals {
+            check(
+                (latest.totals?.down ?? 0) >= totals.down && (latest.totals?.up ?? 0) >= totals.up,
+                "session totals")
+        }
+        let oldInterval = policy.seconds
+        policy.seconds = 2
+        applyPolicy()
+        await sleep(0.12)
+        check(surface.processTotal != -1, "interval change preserved the network baseline")
+        policy.seconds = oldInterval
+        applyPolicy()
+        await sleep(0.12)
+        check(surface.processTotal != -1, "automatic interval preserved the network baseline")
+        let expectedRanking = surface.processTotal
+        click(144, 24)
+        await sleep(0.15)
+        let frozenTotals = latest.totals
+        let frozenRanking = surface.processTotal
+        await sleep(1.1)
+        check(policy.paused && latest.totals == frozenTotals, "frozen session totals")
+        check(
+            frozenRanking == expectedRanking && frozenRanking == surface.processTotal
+                && surface.page == .network,
+            "frozen network ranking (before=\(expectedRanking), at pause=\(frozenRanking), after=\(surface.processTotal), page=\(surface.page), shown=\(popover.isShown))"
+        )
+        click(144, 24)
+        await sleep(0.12)
+        check(latest.totals == frozenTotals && latest.last?.network == nil, "rebaseline without reset")
+        check(surface.processTotal == -1 || surface.processTotal == -2, "old network ranking cleared")
+        if let name = latest.interfaces.first {
+            let options = interfaces()
+            options.performActionForItem(at: 2)
+            await sleep(0.15)
+            check(
+                policy.scope == .named(name) && latest.generation == generation,
+                "network detail interface selection")
+            options.performActionForItem(at: 0)
+            await sleep(0.15)
+            check(
+                latest.totals == frozenTotals && policy.scope == .automatic, "network detail session preserved")
+        }
+        surface.cancelOperation(nil)
+        check(surface.page == .overview && surface.processTotal == -1, "network cleanup")
+        click(227, 24)
+        click(90, 145)
+        click(55, 24)
+        await sleep(0.1)
+        check(surface.page == .overview && surface.processTotal == -1, "ignore late network results")
         click(85, 300)
         check(surface.page == .memory, "memory details")
         await sleep(0.55)
@@ -275,7 +341,7 @@ extension Controller {
             check(false, "missing interval menu")
         }
         emit(
-            "PASS 100 popover cycles in \(String(format:"%.2f",dt))s, live refresh, CPU and memory details, 3 memory styles, 4 CPU styles, light/dark, 1x/2x, 1min/5min, pause, simulated sleep/wake, hidden rendering"
+            "PASS 100 popover cycles in \(String(format:"%.2f",dt))s, live refresh, network, CPU and memory details, 3 memory styles, 4 CPU styles, light/dark, 1x/2x, 1min/5min, pause, simulated sleep/wake, hidden rendering"
         )
         NSApp.terminate(nil)
     }
